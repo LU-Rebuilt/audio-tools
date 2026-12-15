@@ -497,7 +497,7 @@ static void write_sounddef_waveforms(FILE* f, int d, const FevSoundDefinition& s
             tag(f, d+1, "filename", wp.filename);
             tag(f, d+1, "soundbankname", wp.bank_name);
             tagi(f, d+1, "weight", wf.weight > 0 ? wf.weight : 100);
-            tagi(f, d+1, "percentagelocked", wp.percentage_locked);
+            tagi(f, d+1, "percentagelocked", wp.bank_sample_index);
             close(f, d, "waveform");
         }
     }
@@ -892,12 +892,12 @@ static void write_composition(FILE* f, const FevFile& fev) {
     for (const auto& item : fev.music_data.items)
         collect_music_chunks(item.chunks, mc);
 
-    // Build link_id → lnkd lookup. The lfsd link_ids match lnkd.segment_1_id,
+    // Build link_id → lnkd lookup. The lfsd link_ids match lnkd.link_id,
     // NOT sequential array indices. Confirmed by RE: lfsd link_id 192 matches
-    // lnkd with segment_1_id=192.
+    // lnkd with link_id=192.
     std::unordered_map<uint32_t, const FevMdLnkd*> lnkd_by_s1id;
     for (const auto* lnk : mc.links)
-        lnkd_by_s1id[lnk->segment_1_id] = lnk;
+        lnkd_by_s1id[lnk->link_id] = lnk;
 
     // Compute max IDs for Factory UID elements
     uint32_t max_theme_id = 0, max_link_id = 0, max_param_id = 0, max_timeline_id = 0;
@@ -930,8 +930,8 @@ static void write_composition(FILE* f, const FevFile& fev) {
             if (link_id > 0 && link_id <= mc.links.size())
                 lnk = mc.links[link_id - 1];
             if (lnk) {
-                link_graph[lfsd->from_segment_id].push_back(lnk->segment_2_id);
-                link_graph[lnk->segment_2_id].push_back(lfsd->from_segment_id);
+                link_graph[lfsd->from_segment_id].push_back(lnk->end_segment_id);
+                link_graph[lnk->end_segment_id].push_back(lfsd->from_segment_id);
             }
         }
     }
@@ -1053,7 +1053,7 @@ static void write_composition(FILE* f, const FevFile& fev) {
                 const FevMdLnkd* lnk = nullptr;
                 { auto it = lnkd_by_s1id.find(link_id); if (it != lnkd_by_s1id.end()) lnk = it->second; }
                 if (lnk)
-                    seg_outlinks[lfsd->from_segment_id].push_back(lnk->segment_2_id);
+                    seg_outlinks[lfsd->from_segment_id].push_back(lnk->end_segment_id);
             }
         }
 
@@ -1340,17 +1340,17 @@ static void write_composition(FILE* f, const FevFile& fev) {
 
     // Build a map from lnkd sequential index to the lnkd pointer, so we can
     // look up link conditions by the same index used during collection.
-    // Also build a reverse map from (segment_1_id, segment_2_id) -> lnkd index
+    // Also build a reverse map from (link_id, end_segment_id) -> lnkd index
     // for matching lfsd link_ids to their conditions.
     std::unordered_map<uint32_t, size_t> lnkd_seg1_to_idx;
     for (size_t i = 0; i < mc.links.size(); ++i)
-        lnkd_seg1_to_idx[mc.links[i]->segment_1_id] = i;
+        lnkd_seg1_to_idx[mc.links[i]->link_id] = i;
 
     open(f, 1, "ExtLinkRepository");
     uint32_t link_uid = 1;
     for (const auto* lfsd : mc.link_from_segments) {
         for (uint32_t link_id : lfsd->link_ids) {
-            // link_id matches lnkd.segment_1_id (confirmed via RE)
+            // link_id matches lnkd.link_id (confirmed via RE)
             auto lnkIt = lnkd_by_s1id.find(link_id);
             if (lnkIt == lnkd_by_s1id.end()) continue;
             const FevMdLnkd* lnk = lnkIt->second;
@@ -1359,14 +1359,12 @@ static void write_composition(FILE* f, const FevFile& fev) {
             // Default transition is "end" only (at_segment_end=true, on_bar=false, on_beat=false).
             // If the link specifies anything else, UseDefaultTransitionType should be 0.
             bool is_default_transition =
-                lnk->transition_behavior.at_segment_end &&
-                !lnk->transition_behavior.on_bar &&
-                !lnk->transition_behavior.on_beat;
+                lnk->transition_flags == FEV_MUSIC_TRANSITION_AT_SEGMENT_END;
 
             // StartSegmentID = the lfsd's from_segment_id (actual segment ID)
-            // EndSegmentID = the lnkd's segment_2_id (destination segment ID)
+            // EndSegmentID = the lnkd's end_segment_id (destination segment ID)
             fprintf(f, "<ExtLink ID=\"%u\" StartSegmentID=\"%u\" EndSegmentID=\"%u\">\n",
-                    link_uid, lfsd->from_segment_id, lnk->segment_2_id);
+                    link_uid, lfsd->from_segment_id, lnk->end_segment_id);
             tagi(f, 2, "Weight", 0);
             tagi(f, 2, "UseDefaultTransitionType", is_default_transition ? 1 : 0);
 
@@ -1397,9 +1395,9 @@ static void write_composition(FILE* f, const FevFile& fev) {
             }
 
             open(f, 2, "TransitionType");
-            tagi(f, 3, "end", lnk->transition_behavior.at_segment_end ? 1 : 0);
-            tagi(f, 3, "bar", lnk->transition_behavior.on_bar ? 1 : 0);
-            tagi(f, 3, "beat", lnk->transition_behavior.on_beat ? 1 : 0);
+            tagi(f, 3, "end", (lnk->transition_flags & FEV_MUSIC_TRANSITION_AT_SEGMENT_END) ? 1 : 0);
+            tagi(f, 3, "bar", (lnk->transition_flags & FEV_MUSIC_TRANSITION_ON_BAR) ? 1 : 0);
+            tagi(f, 3, "beat", (lnk->transition_flags & FEV_MUSIC_TRANSITION_ON_BEAT) ? 1 : 0);
             close(f, 2, "TransitionType");
             close(f, 1, "ExtLink");
             link_uid++;
@@ -1530,10 +1528,7 @@ static void write_composition(FILE* f, const FevFile& fev) {
         tagf(f, 2, "BeatsPerMinute", seg->beats_per_minute);
         // StepSequence: 16 x 2-bit sync beat values packed into a u32
         // sync_beats[4] bytes → u32 (little-endian)
-        uint32_t step_seq = static_cast<uint32_t>(seg->sync_beats[0])
-                          | (static_cast<uint32_t>(seg->sync_beats[1]) << 8)
-                          | (static_cast<uint32_t>(seg->sync_beats[2]) << 16)
-                          | (static_cast<uint32_t>(seg->sync_beats[3]) << 24);
+        uint32_t step_seq = seg->step_sequence;
         tagi(f, 2, "StepSequence", step_seq);
         auto sit = mc.segment_samples.find(seg->segment_id);
         if (sit != mc.segment_samples.end())

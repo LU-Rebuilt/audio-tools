@@ -23,3 +23,9 @@ target_include_directories(fev_to_fdp PRIVATE src)
 add_executable(fev_project_setup src/fev_project_setup.cpp)
 target_link_libraries(fev_project_setup PRIVATE lu_assets)
 target_include_directories(fev_project_setup PRIVATE src)
+
+add_executable(fev_downgrade src/fev_downgrade.cpp)
+target_link_libraries(fev_downgrade PRIVATE lu_assets)
+
+add_executable(fdp_export src/fdp_export.cpp)
+target_link_libraries(fdp_export PRIVATE lu_assets)
