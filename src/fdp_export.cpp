@@ -10,11 +10,10 @@
 //                    instead of decoding the FSB audio (for build round-trip tests)
 //
 // Audio: each waveform is decoded from its FSB sample (MPEG via ffmpeg, PCM directly)
-// and written in the format its file name says (.wav, .aif/.aiff, .ogg, .mp3), cut
-// or padded to exactly the length the FEV records, so Designer computes the same
-// length. Needs ffmpeg on PATH.
-//
-// Music files (interactive music segments) are decoded whole.
+// and written in the format its file name says (.wav, .aif/.aiff, .ogg, .mp3), as
+// long as its source file was (fsb_source_frames: the FSB sample's loop end, checked
+// against the FEV's length), so Designer computes the same lengths and loop points.
+// Needs ffmpeg on PATH.
 //
 // Writes <out_dir>/<project>.fdp, and every audio file the project uses (waveforms
 // and music files) at its original path under <out_dir>. Settings Designer 4.32
@@ -38,6 +37,8 @@
 #include "fmod/fev/fev_convert.h"
 #include "fmod/fev/fev_reader.h"
 #include "fmod/fsb/fsb_reader.h"
+
+#include "audio_decode.h"
 
 namespace fs = std::filesystem;
 using namespace lu::assets;
@@ -78,50 +79,6 @@ static void write_silent_wav(const fs::path& p, uint32_t frames, uint32_t rate, 
         pcm[i] = static_cast<int16_t>(static_cast<int32_t>(x % 513u) - 256);
     }
     f.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(pcm.size() * 2));
-}
-
-static std::string shell_quote(const std::string& s) {
-    std::string o = "'";
-    for (char c : s) {
-        if (c == '\'') o += "'\\''";
-        else o += c;
-    }
-    return o + "'";
-}
-
-// Decode an FSB sample into `dest` (format from its extension), exactly `frames` long.
-static bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, const FsbSampleHeader& h,
-                          uint32_t frames, const fs::path& tmp_dir) {
-    fs::create_directories(dest.parent_path());
-    uint16_t ch = h.num_channels ? h.num_channels : 1;
-    uint32_t rate = h.default_freq ? h.default_freq : 44100;
-    fs::path src = tmp_dir / "sample.bin";
-    std::string input;
-    if (h.mode & 0x200) {  // MPEG frames
-        std::ofstream(src, std::ios::binary).write(reinterpret_cast<const char*>(data.data()),
-                                                   static_cast<std::streamsize>(data.size()));
-        input = "-f mp3 -i " + shell_quote(src.string());
-    } else if (h.mode & 0x10) {  // 16-bit PCM
-        std::ofstream(src, std::ios::binary).write(reinterpret_cast<const char*>(data.data()),
-                                                   static_cast<std::streamsize>(data.size()));
-        input = "-f s16le -ar " + std::to_string(rate) + " -ac " + std::to_string(ch) + " -i " +
-                shell_quote(src.string());
-    } else {
-        return false;
-    }
-    std::string ext = lower(dest.extension().string());
-    std::string codec;
-    std::string fmt;
-    if (ext == ".wav") { codec = "pcm_s16le"; fmt = "wav"; }
-    else if (ext == ".aif" || ext == ".aiff") { codec = "pcm_s16be"; fmt = "aiff"; }
-    else if (ext == ".ogg") { codec = "libvorbis -q:a 6"; fmt = "ogg"; }
-    else if (ext == ".mp3") { codec = "libmp3lame -b:a 192k"; fmt = "mp3"; }
-    else { codec = "pcm_s16le"; fmt = "wav"; }
-    std::string cmd = "ffmpeg -y -hide_banner -loglevel error " + input + " -ar " + std::to_string(rate) +
-                      " -ac " + std::to_string(ch) + " -af apad=whole_len=" + std::to_string(frames) +
-                      ",atrim=end_sample=" + std::to_string(frames) + " -c:a " + codec + " -f " + fmt + " " +
-                      shell_quote(dest.string());
-    return std::system(cmd.c_str()) == 0;
 }
 
 int main(int argc, char* argv[]) {
@@ -222,6 +179,7 @@ int main(int argc, char* argv[]) {
             double seconds = 0;   // the length the FEV gives the file
             bool music = false;
             double max_seconds = 0;   // music: the longest that keeps its segments' lengths
+            uint32_t length_ms = 0;   // waveform: the FEV's length of the file
         };
         std::vector<Need> needs;
         std::set<std::string> done;
@@ -229,7 +187,8 @@ int main(int argc, char* argv[]) {
             for (const auto& wf : sd.waveforms)
                 if (const auto* wp = std::get_if<FevWavetableParams>(&wf.params); wp && done.insert(wp->filename).second)
                     // Designer stores a waveform's length in whole milliseconds.
-                    needs.push_back({wp->filename, wp->bank_name, wp->bank_sample_index, wp->length_ms / 1000.0, false});
+                    needs.push_back({wp->filename, wp->bank_name, wp->bank_sample_index, wp->length_ms / 1000.0, false, 0,
+                                     wp->length_ms});
         for (const auto& mf : fdp_music_files(fev))
             if (done.insert(mf.filename).second)
                 needs.push_back({mf.filename, mf.bank_name, mf.bank_sample_index, mf.length_seconds, true, mf.max_seconds()});
@@ -271,19 +230,19 @@ int main(int argc, char* argv[]) {
                 bool ok = false;
                 if (h) {
                     auto data = fsb_sample_data(parsed.at(n.bank), decrypted[n.bank], n.index);
-                    // A music file is decoded whole, but no longer than gives its
-                    // segment its stored length: some FSB samples run past the file
-                    // the segment length was computed from, enough to round it up a
-                    // beat. Such a file loses at most the excess, under half a beat.
-                    uint32_t want = frames;
-                    if (n.music) {
+                    // The source file's length (fsb_source_frames): the FSB sample is
+                    // padded to whole codec frames, the source was not.
+                    uint32_t want = fsb_source_frames(*h, n.music ? 0 : n.length_ms);
+                    if (n.music && n.max_seconds > 0) {
+                        // A music file must still give each segment its stored length.
                         auto cap = static_cast<uint32_t>(n.max_seconds * rate) - 1;
-                        want = (n.max_seconds > 0 && h->length_samples > cap) ? cap : h->length_samples;
-                        if (want < h->length_samples)
+                        if (want > cap) {
                             printf("  note: %s cut from %u to %u frames to keep its segment's length\n",
-                                   n.filename.c_str(), h->length_samples, want);
+                                   n.filename.c_str(), want, cap);
+                            want = cap;
+                        }
                     }
-                    ok = write_decoded(out_dir / rel, data, *h, want, out_dir);
+                    ok = audio_tools::write_decoded(out_dir / rel, data, *h, want, out_dir / "_tmp");
                 }
                 if (ok) {
                     ++written;
@@ -300,7 +259,7 @@ int main(int argc, char* argv[]) {
             ++written;
         }
         std::error_code ec;
-        fs::remove(out_dir / "sample.bin", ec);
+        fs::remove_all(out_dir / "_tmp", ec);
         printf("%s -> %s (%d audio file(s))\n", fev_path.string().c_str(), fdp_path.string().c_str(), written);
         if (unc) {
             printf("  note: some waveforms use UNC (\\\\server\\share) paths; under Wine, link each %s/<server> "

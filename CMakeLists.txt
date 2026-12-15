@@ -29,3 +29,6 @@ target_link_libraries(fev_downgrade PRIVATE lu_assets)
 
 add_executable(fdp_export src/fdp_export.cpp)
 target_link_libraries(fdp_export PRIVATE lu_assets)
+
+add_executable(fmod_extract src/fmod_extract.cpp)
+target_link_libraries(fmod_extract PRIVATE lu_assets)

@@ -59,7 +59,7 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Output.** It writes `<out_dir>/<project>.fdp`, and every audio file the project uses at its original path under `<out_dir>`. That covers the sound definitions' waveforms and the interactive music's segment files.
 
-**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). A waveform is cut to the length the FEV records; a music file keeps its full FSB length.
+**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file is cut to its source file's length (the sample's loop end, or the FEV's length where the two disagree), so Designer writes the same sample headers back.
 
 **`--silent-audio`** writes placeholders instead of decoding. They are near-silent, and each one has the length the FEV needs. Use it for build round-trip tests.
 
@@ -76,6 +76,25 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 - Only the re-encoded audio bytes differ.
 
 The FEV-to-project mapping is documented in lu-assets `src/fmod/fdp/README.md`.
+
+### fmod_extract
+
+Extract every sample of a client's FSB banks into the folder tree NetDevil's sound designers built them from.
+
+```
+fmod_extract [--raw] [--verify] [--no-audio] <audio dir | .fev | .fsb>... <out_dir>
+```
+
+**Where files go.** A bank keeps only 29-character sample names; the FEVs that play its samples keep the file paths. Each sample is written at its path below `Audio/Source`, whichever of the three path forms its FEV uses, so files from all projects meet in one tree:
+- `Source/<path>`: a sample a FEV names.
+- `_other/<path>`: named by a FEV, but outside `Audio/Source`.
+- `_unnamed/<bank>/<index>_<name>.wav`: no FEV names it (older FEVs' interactive music, sounds no sound definition plays, banks no FEV uses). When the sample name keeps its extension (older Designer builds), the file is `_unnamed/<bank>/<name>`.
+
+A file several banks share is written once. Audio is decoded as for `fdp_export`, to the source file's length.
+
+**`manifest.json`** lists every bank and sample: all header fields, every FEV name for the sample, the source length, and where the file went. It also records whether the bank checksum follows from the FEV file names and whether the header MD5 recomputes.
+
+**`--raw`** also writes each sample's encoded data exactly as the bank holds it, to `Raw/<bank>/<index>.mpeg|.pcm`. **`--verify`** (with `--raw`) then rebuilds every bank from the manifest and the raw data alone, computing both header checksums, encrypts it and compares it with the original. All 98 banks of the 1.10.64 client rebuild byte-identical.
 
 ## Building
 
