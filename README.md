@@ -107,6 +107,12 @@ For local development:
 cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 ```
 
+## Tests
+
+`ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. Two environment variables add runs on real data, skipped when unset:
+- `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
+- `LU_DOWNGRADE_DIR=<folder of Designer 4.44 FEVs>`: `fev_downgrade --dir` converts every file.
+
 ## Acknowledgments
 
 Format parsers built from:

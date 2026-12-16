@@ -16,7 +16,9 @@
 // unchanged. Effect types, reverb values and program fields are named after the
 // client's use of them (see lu-assets netdevil/audio/ndaudio/ndaudio_types.h).
 
+#include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -80,6 +82,15 @@ std::vector<const char*> value_names(NdMixerEffectType t) {
     return {};
 }
 
+// A float as the shortest decimal that reads back as the same float (-8.33, not
+// -8.329999923706055), so the JSON is readable and edits stay exact.
+double fnum(float f) {
+    char b[32];
+    auto r = std::to_chars(b, b + sizeof b - 1, f);
+    *r.ptr = 0;
+    return std::strtod(b, nullptr);
+}
+
 // ---- JSON <-> fixed strings ----
 
 bool has_tail(const NdFixedString& s) {
@@ -122,9 +133,9 @@ json to_json(const NdMixerFile& f) {
         put(o, "name", p.name);
         o["id"] = p.id;
         o["priority"] = p.priority;
-        o["fade_in"] = p.fade_in;
-        o["fade_out"] = p.fade_out;
-        o["duration"] = p.duration;
+        o["fade_in"] = fnum(p.fade_in);
+        o["fade_out"] = fnum(p.fade_out);
+        o["duration"] = fnum(p.duration);
         j["programs"].push_back(o);
     }
     j["categories"] = json::array();
@@ -140,7 +151,7 @@ json to_json(const NdMixerFile& f) {
             for (const auto& k : e.keyframes) {
                 json ko;
                 ko["program"] = k.program_id;
-                for (size_t i = 0; i < k.values.size() && i < names.size(); ++i) ko[names[i]] = k.values[i];
+                for (size_t i = 0; i < k.values.size() && i < names.size(); ++i) ko[names[i]] = fnum(k.values[i]);
                 eo["keyframes"].push_back(ko);
             }
             o["effects"].push_back(eo);
