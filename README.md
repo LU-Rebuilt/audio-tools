@@ -18,26 +18,6 @@ fsb_extract <input.fsb> [output_dir]
 
 Decrypts the FSB using the FMOD project password, then extracts each audio sample with the appropriate file extension based on codec (MP3, ADPCM, XMA, GSM, PCM).
 
-### fev_to_fdp
-
-Convert a single FEV file to FMOD Designer project (FDP) XML format.
-
-```
-fev_to_fdp <input.fev> [input1.fsb input2.fsb ...] [output.fdp]
-```
-
-Parses the FEV for event/group/category/sounddef structure. Optionally reads FSB files for per-sample metadata (frequency, channels). Generates deterministic GUIDs from object names using FNV-1a.
-
-### fev_project_setup
-
-Set up FMOD Designer project structure from a directory of FEV files.
-
-```
-fev_project_setup <input_dir> <output_dir>
-```
-
-**Status:** Work in progress. Event and sound definition conversion works. Music system FDP generation is not yet fully functional.
-
 ### fev_downgrade
 
 Convert FMOD Designer 4.44 event files (FEV version `0x00450000`, the RIFF container used by the pre-release 1.11 assets) to the version `0x00400000` FEV1 that the 1.10.64 client's FMOD Ex 4.32 loads. The FSB sound banks load unchanged.

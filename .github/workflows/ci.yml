@@ -79,7 +79,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp build/fsb_extract build/fev_to_fdp build/fev_project_setup dist/ 2>/dev/null || true
+          cp build/fsb_extract build/fev_downgrade build/fdp_export build/fmod_extract build/ndaudio_dump dist/ 2>/dev/null || true
           tar -czf ${{ matrix.artifact }}.tar.gz -C dist .
 
       - name: Package (Windows)
