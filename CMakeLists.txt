@@ -32,3 +32,6 @@ target_link_libraries(fdp_export PRIVATE lu_assets)
 
 add_executable(fmod_extract src/fmod_extract.cpp)
 target_link_libraries(fmod_extract PRIVATE lu_assets)
+
+add_executable(ndaudio_dump src/ndaudio_dump.cpp)
+target_link_libraries(ndaudio_dump PRIVATE lu_assets)

@@ -96,6 +96,24 @@ A file several banks share is written once. Audio is decoded as for `fdp_export`
 
 **`--raw`** also writes each sample's encoded data exactly as the bank holds it, to `Raw/<bank>/<index>.mpeg|.pcm`. **`--verify`** (with `--raw`) then rebuilds every bank from the manifest and the raw data alone, computing both header checksums, encrypts it and compares it with the original. All 98 banks of the 1.10.64 client rebuild byte-identical.
 
+### ndaudio_dump
+
+Read, check and rebuild the client's NDAudio tables, `NDAudioMixer.dat` and `NDAudioMetaEvents.dat`. These hold the mixer programs (mix snapshots such as Death, Silence or Reverb_Cave), each category's volume, filter and reverb under each program, and the meta event sets that map abstract sounds (Footstep, Pet_Approval) to FMOD events.
+
+```
+ndaudio_dump [--fev <dir>] <file.dat>...       readable listing
+ndaudio_dump --json [--fev <dir>] <file.dat>   the whole file as JSON
+ndaudio_dump --build <in.json> <out.dat>       write a .dat from (edited) JSON
+```
+
+**`--fev <dir>`** checks the tables against every `.fev` under `<dir>`:
+- each meta event GUID is looked up among the FEVs' events; the listing shows the event's path, or UNRESOLVED;
+- each mixer category path is looked up among the FEVs' categories.
+
+**Round trip.** JSON from `--json` rebuilds the identical file with `--build`.
+
+The file layouts are documented in lu-assets `src/netdevil/audio/ndaudio/README.md`.
+
 ## Building
 
 ```bash
