@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -41,13 +42,40 @@ inline void codec_for(const fs::path& dest, std::string& codec, std::string& fmt
     else { codec = "pcm_s16le"; fmt = "wav"; }
 }
 
-// Decode an FSB sample into `dest` (format from its extension), exactly `frames`
-// long (cut or padded with silence). Multichannel MPEG samples (one MPEG stream per
+// Mark a loop region (source frames, end inclusive) in a WAV file: a smpl chunk with
+// one forward loop, which Designer 4.32 takes as the sample's loop points. It reads no
+// loop from AIFF (MARK/INST tried) or other formats: returns false for those.
+inline bool add_loop(const fs::path& file, uint32_t rate, uint32_t start, uint32_t end) {
+    std::vector<uint8_t> d;
+    {
+        std::ifstream f(file, std::ios::binary);
+        d.assign(std::istreambuf_iterator<char>(f), {});
+    }
+    if (d.size() < 12) return false;
+    auto le32 = [](std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(uint8_t(x >> (8 * i))); };
+    if (!memcmp(d.data(), "RIFF", 4) && !memcmp(d.data() + 8, "WAVE", 4)) {
+        std::vector<uint8_t> c = {'s', 'm', 'p', 'l'};
+        le32(c, 36 + 24);
+        for (uint32_t x : {0u, 0u, rate ? 1000000000u / rate : 0u, 60u, 0u, 0u, 0u, 1u, 0u}) le32(c, x);
+        for (uint32_t x : {0u, 0u, start, end, 0u, 0u}) le32(c, x);   // cue id, forward, start, end, fraction, forever
+        d.insert(d.end(), c.begin(), c.end());
+        uint32_t riff = static_cast<uint32_t>(d.size() - 8);
+        for (int i = 0; i < 4; ++i) d[4 + i] = uint8_t(riff >> (8 * i));
+    } else {
+        return false;
+    }
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    return true;
+}
+
+// Decode an FSB sample into `dest` (format from its extension), as long as its
+// source file was (cut or padded with silence), with its loop region if it had one. Multichannel MPEG samples (one MPEG stream per
 // channel pair, see fsb_mpeg_streams) are decoded stream by stream and merged.
 // Scratch files go to `tmp_dir`. Returns false if the sample's codec is not handled
 // or ffmpeg fails.
 inline bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, const lu::assets::FsbSampleHeader& h,
-                          uint32_t frames, const fs::path& tmp_dir) {
+                          const lu::assets::FsbSource& src, const fs::path& tmp_dir) {
+    const uint32_t frames = src.frames;
     fs::create_directories(dest.parent_path());
     fs::create_directories(tmp_dir);
     const uint16_t ch = h.num_channels ? h.num_channels : 1;
@@ -70,7 +98,30 @@ inline bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, c
             parts = {std::vector<uint8_t>(data.begin(), data.end())};   // let ffmpeg resync
         }
         streams = parts.size();
-        for (const auto& p : parts) inputs += " -f mp3 -i " + shell_quote(put(p).string());
+        for (const auto& p : parts) {
+            // Each stream goes to ffmpeg inside a WAV (format tag 0x50 MPEG, 0x55 layer
+            // III): its MPEG demuxer drops the first frame of a short stream while
+            // probing, and opens none with mixed headers (one- and two-frame clicks).
+            const uint16_t sch = static_cast<uint16_t>(streams > 1 ? 2 : ch);
+            const bool layer3 = p.size() > 1 && ((p[1] >> 1) & 3) == 1;
+            std::vector<uint8_t> w;
+            auto le32 = [&](uint32_t x) { for (int k = 0; k < 4; ++k) w.push_back(uint8_t(x >> (8 * k))); };
+            auto le16 = [&](uint16_t x) { w.push_back(uint8_t(x)); w.push_back(uint8_t(x >> 8)); };
+            w.insert(w.end(), {'R', 'I', 'F', 'F'});
+            le32(static_cast<uint32_t>(4 + 8 + 16 + 8 + p.size()));
+            w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+            le32(16);
+            le16(layer3 ? 0x55 : 0x50);
+            le16(sch);
+            le32(rate);
+            le32(rate * sch * 2);
+            le16(1);
+            le16(0);
+            w.insert(w.end(), {'d', 'a', 't', 'a'});
+            le32(static_cast<uint32_t>(p.size()));
+            w.insert(w.end(), p.begin(), p.end());
+            inputs += " -f wav -i " + shell_quote(put(w).string());
+        }
     } else if (h.mode & 0x10) {   // 16-bit PCM
         inputs = " -f s16le -ar " + std::to_string(rate) + " -ac " + std::to_string(ch) + " -i " +
                  shell_quote(put(data).string());
@@ -89,6 +140,8 @@ inline bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, c
                       " -ac " + std::to_string(ch) + " -c:a " + codec + " -f " + fmt + " " +
                       shell_quote(dest.string());
     bool ok = std::system(cmd.c_str()) == 0;
+    if (ok && src.has_loop && !add_loop(dest, rate, src.loop_start, src.loop_end))
+        fprintf(stderr, "  %s: loop region not kept (format has no loop markers)\n", dest.string().c_str());
     for (const auto& p : scratch) {
         std::error_code ec;
         fs::remove(p, ec);

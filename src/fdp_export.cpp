@@ -11,8 +11,9 @@
 //
 // Audio: each waveform is decoded from its FSB sample (MPEG via ffmpeg, PCM directly)
 // and written in the format its file name says (.wav, .aif/.aiff, .ogg, .mp3), as
-// long as its source file was (fsb_source_frames: the FSB sample's loop end, checked
-// against the FEV's length), so Designer computes the same lengths and loop points.
+// long as its source file was and with the loop region it marked (fsb_source: from the
+// FSB sample's length and loop points, the FEV's length and whether a looping sound
+// plays it), so Designer computes the same lengths and loop points.
 // Needs ffmpeg on PATH.
 //
 // Writes <out_dir>/<project>.fdp, and every audio file the project uses (waveforms
@@ -36,7 +37,9 @@
 #include "fmod/fdp/fdp_writer.h"
 #include "fmod/fev/fev_convert.h"
 #include "fmod/fev/fev_reader.h"
+#include "fmod/fev/fev_source_path.h"
 #include "fmod/fsb/fsb_reader.h"
+#include "fmod/fsb/fsb_writer.h"
 
 #include "audio_decode.h"
 
@@ -193,6 +196,7 @@ int main(int argc, char* argv[]) {
             if (done.insert(mf.filename).second)
                 needs.push_back({mf.filename, mf.bank_name, mf.bank_sample_index, mf.length_seconds, true, mf.max_seconds()});
 
+        const auto looped = fev_looped_samples(fev);
         std::set<std::string> drives;
         bool unc = false;
         int written = 0;
@@ -200,10 +204,21 @@ int main(int argc, char* argv[]) {
             uint32_t rate = 44100;
             uint16_t ch = 1;
             const FsbSampleHeader* h = nullptr;
+            bool stale = false;
             if (auto it = parsed.find(n.bank); it != parsed.end() && n.index < it->second.samples.size()) {
                 h = &it->second.samples[n.index];
-                if (h->default_freq) rate = h->default_freq;
-                if (h->num_channels) ch = h->num_channels;
+                // A waveform no event plays keeps a stale index: that sample is another
+                // file's, and its own audio is not in the bank.
+                if (!n.music && !fsb_sample_built_from(*h, n.filename)) {
+                    printf("  note: %s is in no bank (its sound definition is unused); a silent placeholder was written\n",
+                           n.filename.c_str());
+                    rate = h->default_freq ? h->default_freq : rate;
+                    ch = h->num_channels ? h->num_channels : ch;
+                    h = nullptr;
+                    stale = true;
+                }
+                if (h && h->default_freq) rate = h->default_freq;
+                if (h && h->num_channels) ch = h->num_channels;
             }
             std::string rel = n.filename;
             for (char& c : rel) if (c == '\\') c = '/';
@@ -230,25 +245,26 @@ int main(int argc, char* argv[]) {
                 bool ok = false;
                 if (h) {
                     auto data = fsb_sample_data(parsed.at(n.bank), decrypted[n.bank], n.index);
-                    // The source file's length (fsb_source_frames): the FSB sample is
-                    // padded to whole codec frames, the source was not.
-                    uint32_t want = fsb_source_frames(*h, n.music ? 0 : n.length_ms);
+                    // The source file (fsb_source): the FSB sample is padded to whole
+                    // codec frames, the source was not.
+                    FsbSource src = fsb_source(*h, n.music ? 0 : n.length_ms,
+                                               looped.count({audio_tools::lower(n.bank), n.index}) > 0);
                     if (n.music && n.max_seconds > 0) {
                         // A music file must still give each segment its stored length.
                         auto cap = static_cast<uint32_t>(n.max_seconds * rate) - 1;
-                        if (want > cap) {
+                        if (src.frames > cap) {
                             printf("  note: %s cut from %u to %u frames to keep its segment's length\n",
-                                   n.filename.c_str(), want, cap);
-                            want = cap;
+                                   n.filename.c_str(), src.frames, cap);
+                            src.frames = cap;
                         }
                     }
-                    ok = audio_tools::write_decoded(out_dir / rel, data, *h, want, out_dir / "_tmp");
+                    ok = audio_tools::write_decoded(out_dir / rel, data, *h, src, out_dir / "_tmp");
                 }
                 if (ok) {
                     ++written;
                     continue;
                 }
-                printf("  note: no decodable sample for %s; a silent placeholder was written\n", n.filename.c_str());
+                if (!stale) printf("  note: no decodable sample for %s; a silent placeholder was written\n", n.filename.c_str());
             }
             // Each placeholder's content is unique to its (bank, sample): Designer stores
             // identical audio once, which would merge samples the FEV keeps apart.

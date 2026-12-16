@@ -21,7 +21,7 @@
 //                                           banks no FEV uses); <name> alone when the
 //                                           sample name keeps its extension (older Designer)
 // A sample is decoded into the format its file name says (.wav and .aif lossless; .ogg
-// and .mp3 re-encoded), as long as its source file was (fsb_source_frames). The audio
+// and .mp3 re-encoded), as long as its source file was and with its loop region (fsb_source). The audio
 // is the bank's MPEG data decoded: LU's banks keep only that, not the source files.
 // Files several banks share are written once (the first bank's copy).
 //
@@ -76,6 +76,7 @@ struct Name {
     std::string file;          // as the FEV stores it
     uint32_t length_ms = 0;    // 0 for music files
     std::string fev;
+    bool looped = false;       // a looping sound plays the sample
 };
 
 // Every name the FEVs beside a bank give its samples (bank name -> index -> names).
@@ -91,11 +92,13 @@ void collect_names(const fs::path& fev_path, Names& names) {
         fprintf(stderr, "  %s: %s\n", fev_path.string().c_str(), e.what());
         return;
     }
+    const auto looped = fev_looped_samples(fev);
     for (const auto& sd : fev.sound_definitions)
         for (const auto& wf : sd.waveforms)
             if (const auto* wp = std::get_if<FevWavetableParams>(&wf.params))
                 names[lower(wp->bank_name)][wp->bank_sample_index].push_back(
-                    {wp->filename, wp->length_ms, fev_path.filename().string()});
+                    {wp->filename, wp->length_ms, fev_path.filename().string(),
+                     looped.count({lower(wp->bank_name), wp->bank_sample_index}) > 0});
     try {
         FdpMusic m = fdp_music_model(fev);
         for (const auto& s : m.segments)
@@ -103,28 +106,16 @@ void collect_names(const fs::path& fev_path, Names& names) {
                 // Made-up names (FEVs without music file names) are not names.
                 if (m.unnamed_files == 0)
                     names[lower(s.samples[i].bank_name)][s.samples[i].index].push_back(
-                        {s.files[i], 0, fev_path.filename().string()});
+                        {s.files[i], 0, fev_path.filename().string(), false});
     } catch (const std::exception&) {
     }
-}
-
-// Whether `h` is the sample built from `file`. Designer 4.32 names a sample by its
-// file name without extension, cut to 29 characters; older Designer builds kept the
-// extension (cut to the 30-byte field).
-bool is_own(const std::string& file, const FsbSampleHeader& h) {
-    std::string n = lower(h.name);
-    if (lower(fsb_sample_name(file).substr(0, 29)) == n) return true;
-    std::string base = file;
-    if (size_t s = file.find_last_of("/\\"); s != std::string::npos) base = file.substr(s + 1);
-    base = lower(base);
-    return base.substr(0, 30) == n || base.substr(0, 29) == n;
 }
 
 // The first of `cands` whose FSB name is the sample's own.
 const Name* own_name(const std::vector<Name>* cands, const FsbSampleHeader& h) {
     if (!cands) return nullptr;
     for (const auto& n : *cands)
-        if (is_own(n.file, h)) return &n;
+        if (fsb_sample_built_from(h, n.file)) return &n;
     return nullptr;
 }
 
@@ -241,10 +232,17 @@ void extract_bank(const fs::path& fsb_path, const Names& names, const fs::path& 
         js["var_freq"] = h.var_freq;
         js["var_vol"] = h.var_vol;
         js["var_pan"] = h.var_pan;
-        js["source_frames"] = fsb_source_frames(h, name ? name->length_ms : 0);
+        // A sample is looped if any sound that plays it loops (FEVs sharing a bank agree).
+        bool looped = false;
+        if (cands)
+            for (const auto& n : *cands) looped |= n.looped && fsb_sample_built_from(h, n.file);
+        const FsbSource src = fsb_source(h, name ? name->length_ms : 0, looped);
+        js["looped"] = looped;
+        js["source_frames"] = src.frames;
+        if (src.has_loop) js["source_loop"] = {src.loop_start, src.loop_end};
         json fevnames = json::array();
         if (cands)
-            for (const auto& n : *cands) fevnames.push_back({{"file", n.file}, {"fev", n.fev}, {"own", is_own(n.file, h)}});
+            for (const auto& n : *cands) fevnames.push_back({{"file", n.file}, {"fev", n.fev}, {"own", fsb_sample_built_from(h, n.file)}});
         js["fev_names"] = fevnames;
         js["output"] = rel;
 
@@ -257,7 +255,7 @@ void extract_bank(const fs::path& fsb_path, const Names& names, const fs::path& 
             js["raw"] = raw_rel;
         }
         if (opt.audio && first) {
-            if (audio_tools::write_decoded(out / rel, audio, h, js["source_frames"].get<uint32_t>(), out / "_tmp")) ++st.written;
+            if (audio_tools::write_decoded(out / rel, audio, h, src, out / "_tmp")) ++st.written;
             else {
                 ++st.failed;
                 fprintf(stderr, "  %s #%zu (%s): not decoded\n", fsb_path.string().c_str(), i, h.name.c_str());

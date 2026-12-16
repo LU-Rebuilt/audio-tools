@@ -59,7 +59,7 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Output.** It writes `<out_dir>/<project>.fdp`, and every audio file the project uses at its original path under `<out_dir>`. That covers the sound definitions' waveforms and the interactive music's segment files.
 
-**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file is cut to its source file's length (the sample's loop end, or the FEV's length where the two disagree), so Designer writes the same sample headers back.
+**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file gets its source file's length and loop region back (lu-assets `fsb_source`: from the sample's length and loop points, the FEV's length, and whether a looping sound plays it), so Designer writes the same sample headers back. A loop region is written as a WAV `smpl` loop; Designer 4.32 reads none from AIFF, and no LU AIFF sample has one.
 
 **`--silent-audio`** writes placeholders instead of decoding. They are near-silent, and each one has the length the FEV needs. Use it for build round-trip tests.
 
