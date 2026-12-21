@@ -41,6 +41,8 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file gets its source file's length and loop region back (lu-assets `fsb_source`: from the sample's length and loop points, the FEV's length, and whether a looping sound plays it), so Designer writes the same sample headers back. A loop region is written as a WAV `smpl` loop; Designer 4.32 reads none from AIFF, and no LU AIFF sample has one.
 
+**`lu_audio_sources.tsv`** lists every decoded file with its MD5 and the bank sample it came from. `fsb_splice` uses it to put the shipped audio back after a build.
+
 **`--silent-audio`** writes placeholders instead of decoding. They are near-silent, and each one has the length the FEV needs. Use it for build round-trip tests.
 
 **Inputs from other versions.**
@@ -53,9 +55,35 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 **Round trip.** `fmod_designercl.exe -pc -b <dir> <project>.fdp` builds the project back:
 - All 42 of the 1.10.64 client's FEVs come back byte-identical, music included.
 - The rebuilt FSB headers match the originals.
-- Only the re-encoded audio bytes differ.
+- Only the re-encoded audio bytes differ; `fsb_splice` puts the shipped audio back.
 
 The FEV-to-project mapping is documented in lu-assets `src/fmod/fdp/README.md`.
+
+### fsb_splice
+
+Put the shipped encoded audio back into the banks Designer built from an `fdp_export` project, so a rebuild re-encodes only the sounds you changed.
+
+```
+fsb_splice [--key KEY] <project_dir> <original_fsb_dir> <built_dir> <out_dir>
+```
+
+- `project_dir` is the `fdp_export` output, with its `lu_audio_sources.tsv`; `original_fsb_dir` holds the banks it was exported from; `built_dir` is Designer's `-b` directory.
+- For each built sample whose source file still has the MD5 `fdp_export` wrote, the sample gets the shipped sample's encoded data, length, loop points, mode, frequency and channel count back. Its name, position and the project's settings for it stay as Designer built them. Added and edited files, and samples whose loop setting the project changed, keep Designer's encoding.
+- Both header checksums are recomputed when the built bank had them. The output is encrypted with the built bank's key, or with `--key`.
+- The FEV needs no change: its bank checksum is the MD5 of the sample names, and the sample indices are the built bank's order.
+
+**Results.** Every unchanged project rebuilds its banks byte-identical to the shipped ones: export, a full Designer build, then `fsb_splice`.
+
+| Client | Designer | Banks | Samples |
+|---|---|---|---|
+| 1.10.64 | 4.32.09 | 96 | all shipped audio, none re-encoded |
+| 1.11 pre-release, RIFF FEVs | 4.36.04 | 76 | all shipped audio, none re-encoded |
+| 1.11 pre-release, older FEVs (VO, Music_Front_End) | 4.32.09 | 31 | all shipped audio, none re-encoded |
+
+- The 1.10.64 count is every bank an FEV uses. Its other two `.fsb` files are used by no FEV.
+- Interacts and ambience_ninjago need their `_drives/z` folder mapped to `Z:`.
+- Editing one file of a 28-sample bank re-encodes only that sample.
+- Banks with no `.fsb` in the game files (Build The Flag, Pirate Shooting Gallery, Forbidden Valley) have nothing to splice.
 
 ### fmod_extract
 

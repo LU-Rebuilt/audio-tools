@@ -17,7 +17,8 @@
 // Needs ffmpeg on PATH.
 //
 // Writes <out_dir>/<project>.fdp, and every audio file the project uses (waveforms
-// and music files) at its original path under <out_dir>. Settings Designer 4.32
+// and music files) at its original path under <out_dir>, and lu_audio_sources.tsv
+// (audio_sources.h): which bank sample each decoded file came from, for fsb_splice. Settings Designer 4.32
 // cannot build as the FEV has them are printed as CHANGED.
 
 #include <algorithm>
@@ -42,6 +43,7 @@
 #include "fmod/fsb/fsb_writer.h"
 
 #include "audio_decode.h"
+#include "audio_sources.h"
 
 namespace fs = std::filesystem;
 using namespace lu::assets;
@@ -210,6 +212,7 @@ int main(int argc, char* argv[]) {
         std::set<std::string> drives;
         bool unc = false;
         int written = 0;
+        std::vector<audio_tools::AudioSource> sources;
         for (const auto& n : needs) {
             uint32_t rate = 44100;
             uint16_t ch = 1;
@@ -272,6 +275,7 @@ int main(int argc, char* argv[]) {
                 }
                 if (ok) {
                     ++written;
+                    sources.push_back({audio_tools::file_md5_hex(out_dir / rel), n.bank, n.index, rel, n.filename});
                     continue;
                 }
                 if (!stale) printf("  note: no decodable sample for %s; a silent placeholder was written\n", n.filename.c_str());
@@ -286,6 +290,7 @@ int main(int argc, char* argv[]) {
         }
         std::error_code ec;
         fs::remove_all(out_dir / "_tmp", ec);
+        if (!sources.empty()) audio_tools::write_audio_sources(out_dir / audio_tools::AUDIO_SOURCES_FILE, sources);
         printf("%s -> %s (%d audio file(s))\n", fev_path.string().c_str(), fdp_path.string().c_str(), written);
         if (unc) {
             printf("  note: some waveforms use UNC (\\\\server\\share) paths; under Wine, link each %s/<server> "
