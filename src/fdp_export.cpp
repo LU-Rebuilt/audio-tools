@@ -106,6 +106,14 @@ int main(int argc, char* argv[]) {
 
     try {
         FevFile fev = fev_parse(read_file(fev_path));
+        // The project's languages: only a RIFF file lists them (LANG); the downgrade
+        // below keeps one language's checksums, so take them first.
+        std::vector<std::string> languages;
+        uint32_t primary_language = 0;
+        if (fev.is_riff) {
+            languages = fev.riff.languages;
+            primary_language = fev.riff.primary_language;
+        }
         if (fev.is_riff) {
             FevDowngradeReport rep;
             fev = fev_downgrade_to_v40(fev, dopt, &rep);
@@ -120,6 +128,8 @@ int main(int argc, char* argv[]) {
             }
         }
         FdpWriteOptions opt;
+        opt.languages = languages;
+        opt.primary_language = primary_language;
         std::map<std::string, FsbFile> parsed;
         std::map<std::string, std::vector<uint8_t>> decrypted;
         for (const auto& b : fev.banks) {
