@@ -213,11 +213,34 @@ int main(int argc, char* argv[]) {
         bool unc = false;
         int written = 0;
         std::vector<audio_tools::AudioSource> sources;
-        for (const auto& n : needs) {
+        for (Need n : needs) {
             uint32_t rate = 44100;
             uint16_t ch = 1;
             const FsbSampleHeader* h = nullptr;
             bool stale = false;
+            const uint32_t fev_index = n.index;   // the looped-sample set is keyed by the FEV's index
+            if (auto it = parsed.find(n.bank); it != parsed.end()) {
+                // Older FEVs (0.190.28 to 1.4.49) hold indices that point at another sample,
+                // or past the end of the bank (waveforms and music files alike; a music file
+                // with a made-up name matches no sample and keeps its index). When the index is not the file's own sample
+                // but exactly one sample of the bank is, that one holds its audio.
+                const auto& smp = it->second.samples;
+                if (n.index >= smp.size() || !fsb_sample_built_from(smp[n.index], n.filename)) {
+                    std::vector<uint32_t> own;
+                    for (uint32_t i = 0; i < smp.size(); ++i)
+                        if (fsb_sample_built_from(smp[i], n.filename)) own.push_back(i);
+                    if (own.size() == 1) {
+                        // The game played what the FEV's index points at; the project gets
+                        // the file's own audio, as Designer meant it.
+                        std::string played = n.index < smp.size() ? "sample " + std::to_string(n.index) + " (" +
+                                                 smp[n.index].name + ")" : "nothing (past the bank's end)";
+                        printf("  note: %s: the FEV's index into %s points at %s, which the game played; "
+                               "its own sample %u is used\n",
+                               n.filename.c_str(), n.bank.c_str(), played.c_str(), own[0]);
+                        n.index = own[0];
+                    }
+                }
+            }
             if (auto it = parsed.find(n.bank); it != parsed.end() && n.index < it->second.samples.size()) {
                 h = &it->second.samples[n.index];
                 // A waveform no event plays keeps a stale index: that sample is another
@@ -261,7 +284,7 @@ int main(int argc, char* argv[]) {
                     // The source file (fsb_source): the FSB sample is padded to whole
                     // codec frames, the source was not.
                     FsbSource src = fsb_source(*h, n.music ? 0 : n.length_ms,
-                                               looped.count({audio_tools::lower(n.bank), n.index}) > 0);
+                                               looped.count({audio_tools::lower(n.bank), fev_index}) > 0);
                     if (n.music && n.max_seconds > 0) {
                         // A music file must still give each segment its stored length.
                         auto cap = static_cast<uint32_t>(n.max_seconds * rate) - 1;

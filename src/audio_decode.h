@@ -136,7 +136,7 @@ inline bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, c
         for (size_t i = 0; i < streams; ++i) f += "[" + std::to_string(i) + ":a]";
         return f + "amerge=inputs=" + std::to_string(streams) + "," + pad;
     }()) : " -af " + pad;
-    std::string cmd = "ffmpeg -y -hide_banner -loglevel error" + inputs + filter + " -ar " + std::to_string(rate) +
+    std::string cmd = "ffmpeg -nostdin -y -hide_banner -loglevel error" + inputs + filter + " -ar " + std::to_string(rate) +
                       " -ac " + std::to_string(ch) + " -c:a " + codec + " -f " + fmt + " " +
                       shell_quote(dest.string());
     bool ok = std::system(cmd.c_str()) == 0;

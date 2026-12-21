@@ -41,6 +41,8 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file gets its source file's length and loop region back (lu-assets `fsb_source`: from the sample's length and loop points, the FEV's length, and whether a looping sound plays it), so Designer writes the same sample headers back. A loop region is written as a WAV `smpl` loop; Designer 4.32 reads none from AIFF, and no LU AIFF sample has one.
 
+**Wrong bank indices.** Some FEVs from 0.190.28 to 1.4.49 hold indices that point at another file's sample. When exactly one sample of the bank carries the file's own name, that one is used, and a `note:` line names the sample the game really played. No 1.10.64 or 1.11 file needs this.
+
 **`lu_audio_sources.tsv`** lists every decoded file with its MD5 and the bank sample it came from. `fsb_splice` uses it to put the shipped audio back after a build.
 
 **`--silent-audio`** writes placeholders instead of decoding. They are near-silent, and each one has the length the FEV needs. Use it for build round-trip tests.
