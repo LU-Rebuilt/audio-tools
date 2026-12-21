@@ -1,5 +1,5 @@
 // fev_downgrade.cpp
-// Convert FMOD Designer 4.44 event files (FEV version 0x00450000, the RIFF
+// Convert FMOD Designer 4.36+ event files (FEV version 0x00450000, the RIFF
 // container) to the version 0x00400000 FEV1 that LEGO Universe 1.10.64's FMOD Ex
 // 4.32.06 loads. The FSB sound banks need no change.
 //

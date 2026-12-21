@@ -20,14 +20,14 @@ Decrypts the FSB using the FMOD project password, then extracts each audio sampl
 
 ### fev_downgrade
 
-Convert FMOD Designer 4.44 event files (FEV version `0x00450000`, the RIFF container used by the pre-release 1.11 assets) to the version `0x00400000` FEV1 that the 1.10.64 client's FMOD Ex 4.32 loads. The FSB sound banks load unchanged.
+Convert FMOD Designer 4.36+ event files (FEV version `0x00450000`, the RIFF container used by the pre-release 1.11 assets, which were built with FMOD 4.36.04) to the version `0x00400000` FEV1 that the 1.10.64 client's FMOD Ex 4.32 loads. The FSB sound banks load unchanged.
 
 ```
 fev_downgrade [--language N] [--allow-lossy] <in.fev> <out.fev>
 fev_downgrade [--language N] [--allow-lossy] --dir <in_dir> <out_dir>
 ```
 
-Settings version `0x00400000` cannot express (Designer 4.44's new play modes, 3D position randomization minimums, auto distance filtering) make the conversion fail unless `--allow-lossy` is given, in which case each dropped setting is printed. `--dir` converts a whole tree and copies files that are already `0x00400000`.
+Settings version `0x00400000` cannot express (the newer Designers' play modes, 3D position randomization minimums, auto distance filtering) make the conversion fail unless `--allow-lossy` is given, in which case each dropped setting is printed. `--dir` converts a whole tree and copies files that are already `0x00400000`.
 
 ### fdp_export
 
@@ -111,7 +111,7 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 
 `ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. Two environment variables add runs on real data, skipped when unset:
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
-- `LU_DOWNGRADE_DIR=<folder of Designer 4.44 FEVs>`: `fev_downgrade --dir` converts every file.
+- `LU_DOWNGRADE_DIR=<folder of Designer 4.36+ FEVs>`: `fev_downgrade --dir` converts every file.
 
 ## Acknowledgments
 
