@@ -106,12 +106,15 @@ def use_designer():
         wait('the project to open', 180, lambda: titled(fdp.name))
         time.sleep(4)
         main = titled(fdp.name)
-        click(main[1] + 300, main[2] + 12); key('Escape')
         before = stamp()
-        key('Control_L', 's')
+        for _ in range(5):                               # Designer's message log can take the focus
+            click(main[1] + 300, main[2] + 12); key('Escape')
+            key('Control_L', 's')
+            time.sleep(3)
+            if stamp() != before: break
         wait('the first save', 60, lambda: stamp() != before)
         time.sleep(1.5)
-        for _ in range(5):                               # Designer's message log can take the focus
+        for _ in range(5):
             click(main[1] + 300, main[2] + 12); key('Escape')
             key('Control_L', 'b')
             time.sleep(3)
