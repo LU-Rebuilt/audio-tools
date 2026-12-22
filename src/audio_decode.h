@@ -3,6 +3,8 @@
 // fmod_extract). Needs ffmpeg on PATH.
 #pragma once
 
+#include <optional>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,6 +68,45 @@ inline bool add_loop(const fs::path& file, uint32_t rate, uint32_t start, uint32
     }
     std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
     return true;
+}
+
+// The length of a WAV or AIFF file, from its header.
+inline std::optional<double> file_seconds(const fs::path& file) {
+    std::ifstream f(file, std::ios::binary);
+    unsigned char h[12];
+    if (!f.read(reinterpret_cast<char*>(h), 12)) return {};
+    const std::string form(h, h + 4);
+    const bool aiff = form == "FORM";
+    if (!aiff && form != "RIFF") return {};
+    auto u32 = [&](const unsigned char* p) {
+        return aiff ? uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]
+                    : uint32_t(p[3]) << 24 | uint32_t(p[2]) << 16 | uint32_t(p[1]) << 8 | p[0];
+    };
+    uint32_t rate = 0, block = 0;
+    unsigned char c[8], b[18];
+    while (f.read(reinterpret_cast<char*>(c), 8)) {
+        const std::string id(c, c + 4);
+        const uint32_t size = u32(c + 4);
+        const auto next = f.tellg() + std::streamoff(size) + std::streamoff(size & 1);
+        if (aiff && id == "COMM" && size >= 18 && f.read(reinterpret_cast<char*>(b), 18)) {
+            // frames at 2; the rate at 8 is an 80-bit float
+            const int exponent = ((b[8] & 0x7f) << 8 | b[9]) - 16383;
+            const double hz = std::ldexp(static_cast<double>(u32(b + 10)), exponent - 31);
+            if (hz <= 0) return {};
+            return u32(b + 2) / hz;
+        }
+        if (!aiff && id == "fmt " && size >= 16 && f.read(reinterpret_cast<char*>(b), 16)) {
+            rate = u32(b + 4);
+            block = b[12] | b[13] << 8;
+        }
+        if (!aiff && id == "data") {
+            if (!rate || !block) return {};
+            return static_cast<double>(size / block) / rate;
+        }
+        f.clear();
+        f.seekg(next);
+    }
+    return {};
 }
 
 // Decode an FSB sample into `dest` (format from its extension), as long as its

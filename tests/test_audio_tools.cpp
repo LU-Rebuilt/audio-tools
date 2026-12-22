@@ -144,6 +144,22 @@ TEST(AudioDecode, AddLoopAppendsSmplChunk) {
 
 // ---- usage errors ----
 
+TEST(AudioDecode, FileSecondsReadsHeaders) {
+    const fs::path dir = scratch("seconds");
+    // AIFF: 2,699,520 frames at 48 kHz.
+    std::vector<uint8_t> a = {'F','O','R','M', 0,0,0,26, 'A','I','F','F', 'C','O','M','M', 0,0,0,18,
+                              0,2, 0x00,0x29,0x31,0x00, 0,16, 0x40,0x0e,0xbb,0x80,0,0,0,0,0,0};
+    write_file(dir / "a.aif", a);
+    EXPECT_DOUBLE_EQ(audio_tools::file_seconds(dir / "a.aif").value_or(0), 56.24);
+    // WAV: 22,050 frames of 16-bit stereo at 44.1 kHz.
+    std::vector<uint8_t> w = {'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 2,0,
+                              0x44,0xac,0,0, 0x10,0xb1,2,0, 4,0, 16,0, 'd','a','t','a', 0x88,0x58,1,0};
+    write_file(dir / "w.wav", w);
+    EXPECT_DOUBLE_EQ(audio_tools::file_seconds(dir / "w.wav").value_or(0), 0.5);
+    write_text(dir / "x.txt", "not audio at all");
+    EXPECT_FALSE(audio_tools::file_seconds(dir / "x.txt").has_value());
+}
+
 TEST(Tools, UsageErrorsExitWith2) {
     auto dir = scratch("usage");
     EXPECT_EQ(run(NDAUDIO_DUMP, "", dir / "log"), 2);

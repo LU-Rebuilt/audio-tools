@@ -54,6 +54,8 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Absolute paths.** Files with absolute (`Z:\...`) paths go under `_drives/<letter>/`. Files with UNC (`\\server\share\...`) paths go under `_unc/`. Map those folders to the drive, or to the prefix's `dosdevices/unc` under Wine, before building.
 
+**Music lengths.** After writing the files, it checks that every music segment gets its length back, both when the project is built as it is and after someone has built and saved it in Designer, which rounds the lengths it notes. If one would not, it prints a `MUSIC LENGTH:` line and fails; `--allow-lossy` accepts it. (0.189.15's music has one such segment: the game's own file is 2 s shorter than its FEV says.)
+
 **Round trip.** `fmod_designercl.exe -pc -b <dir> <project>.fdp` builds the project back:
 - All 42 of the 1.10.64 client's FEVs come back byte-identical, music included.
 - The rebuilt FSB headers match the originals.
@@ -127,6 +129,8 @@ fmod_diff [--text | --html FILE] [--all] <before> <after>
 
 **Projects.** Changes that only matter inside Designer are in a closed section, which opens to show them all (`--all` prints them with `--text`): window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
 
+**Rounding.** Designer keeps 6 digits when it saves a project. A few of LU's effect curves have more, so building `ui`, `Weapons` or 1.11's `Ambience_Forbidden_Valley` after saving it in Designer moves some points by less than a millionth. That can't be heard, and FMOD Diff lists it in a section of its own.
+
 **Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. FMOD Diff names any such segment.
 
 ### ndaudio_dump
@@ -161,6 +165,8 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 ```
 
 ## Tests
+
+`tests/designer/resave_check.py` checks a project the way people use it: it opens, saves, builds and saves it in Designer's own window, then builds it again and compares the `.fev` with the game's. Run it after any change to `fdp_export`, at least on `Music/Music_Global`. It needs Linux, Wine and FMOD Designer, so GitHub does not run it.
 
 `ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. Two environment variables add runs on real data, skipped when unset:
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.

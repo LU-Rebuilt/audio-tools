@@ -183,6 +183,10 @@ int main(int argc, char* argv[]) {
         FdpWriteReport wrep;
         std::string fdp = fdp_write(fev, opt, &wrep);
         for (const auto& c : wrep.changed) printf("  CHANGED: %s\n", c.c_str());
+        if (wrep.points_rounded_on_save)
+            printf("  note: %zu effect curve point(s) have more digits than Designer keeps. Once the project is saved in "
+                   "Designer they are rounded: it sounds the same, but the .fev is no longer byte-identical\n",
+                   wrep.points_rounded_on_save);
         fs::path fdp_path = out_dir / (fev.project_name + ".fdp");
         std::ofstream(fdp_path, std::ios::binary) << fdp;
 
@@ -213,6 +217,7 @@ int main(int argc, char* argv[]) {
         bool unc = false;
         int written = 0;
         std::vector<audio_tools::AudioSource> sources;
+        std::map<std::string, double> music_seconds;   // of the files as written
         for (Need n : needs) {
             uint32_t rate = 44100;
             uint16_t ch = 1;
@@ -287,9 +292,7 @@ int main(int argc, char* argv[]) {
                                                looped.count({audio_tools::lower(n.bank), fev_index}) > 0);
                     if (n.music && n.max_seconds > 0) {
                         // A music file must still give each segment its stored length.
-                        // Stay 10 ms short of the limit: when Designer saves a project it
-                        // notes each file's length to 6 digits, and builds from that.
-                        auto cap = static_cast<uint32_t>((n.max_seconds - 0.01) * rate);
+                        auto cap = static_cast<uint32_t>(n.max_seconds * rate);
                         if (src.frames > cap) {
                             printf("  note: %s cut from %u to %u frames to keep its segment's length\n",
                                    n.filename.c_str(), src.frames, cap);
@@ -300,6 +303,7 @@ int main(int argc, char* argv[]) {
                 }
                 if (ok) {
                     ++written;
+                    if (const auto s = audio_tools::file_seconds(out_dir / rel); s && n.music) music_seconds[n.filename] = *s;
                     sources.push_back({audio_tools::file_md5_hex(out_dir / rel), n.bank, n.index, rel, n.filename});
                     continue;
                 }
@@ -311,12 +315,20 @@ int main(int argc, char* argv[]) {
             for (char c : n.bank) tag = (tag ^ static_cast<uint8_t>(c)) * 16777619u;
             tag = (tag ^ n.index) * 16777619u;
             write_silent_wav(out_dir / rel, frames, rate, ch, tag);
+            if (n.music) music_seconds[n.filename] = double(frames) / rate;
             ++written;
         }
         std::error_code ec;
         fs::remove_all(out_dir / "_tmp", ec);
         if (!sources.empty()) audio_tools::write_audio_sources(out_dir / audio_tools::AUDIO_SOURCES_FILE, sources);
         printf("%s -> %s (%d audio file(s))\n", fev_path.string().c_str(), fdp_path.string().c_str(), written);
+        // The project must build the same music however it is used: right away, and after
+        // someone has built and saved it in Designer.
+        const auto problems = fdp_music_length_problems(fev, music_seconds);
+        for (const auto& p : problems) printf("  MUSIC LENGTH: %s\n", p.c_str());
+        if (!problems.empty() && !dopt.allow_lossy)
+            throw std::runtime_error(std::to_string(problems.size()) + " music segment(s) would not get their length "
+                                     "back; --allow-lossy accepts that");
         if (unc) {
             printf("  note: some waveforms use UNC (\\\\server\\share) paths; under Wine, link each %s/<server> "
                    "as dosdevices/unc/<server> of the prefix before building\n",

@@ -150,11 +150,15 @@ DiffResult diff_files(const fs::path& before, const fs::path& after) {
     if (a.project != b.project) throw std::runtime_error("Give two .fev files or two .fdp files, not one of each.");
     r.changes = fmod_diff(a.tree, b.tree);
     const auto real = std::count_if(r.changes.begin(), r.changes.end(), [](const auto& c) { return !c.editor_only; });
+    const auto rounding = std::count_if(r.changes.begin(), r.changes.end(), [](const auto& c) { return c.rounding && !c.editor_only; });
 
     if (a.bytes == b.bytes) r.summary = "The files are identical.";
     else if (r.changes.empty()) r.summary = "The files differ, but not in anything this tool reads.";
     else if (real == 0 && a.project) r.summary = "Nothing that Designer builds into the .fev has changed.";
-    else r.summary = std::to_string(real) + (real == 1 ? " change." : " changes.");
+    else r.summary = std::to_string(real) + (real == 1 ? " change" : " changes") +
+                     (rounding == real ? ", only rounding: it sounds the same."
+                      : rounding       ? ", of which " + std::to_string(rounding) + " only rounding."
+                                       : ".");
     if (!a.project && a.bytes != b.bytes) {
         size_t n = 0;
         for (size_t i = 0; i < std::min(a.bytes.size(), b.bytes.size()); ++i) n += a.bytes[i] != b.bytes[i];
@@ -170,8 +174,9 @@ DiffResult diff_files(const fs::path& before, const fs::path& after) {
 
 std::string diff_page(const DiffResult& r) {
     const auto& [a, b, changes, summary, warnings] = r;
-    Changes real, editor, filled_in;
-    for (const auto& c : changes) (c.filled_in ? filled_in : c.editor_only ? editor : real).push_back(&c);
+    Changes real, rounding, editor, filled_in;
+    for (const auto& c : changes)
+        (c.filled_in ? filled_in : c.editor_only ? editor : c.rounding ? rounding : real).push_back(&c);
     std::string h = kPage;
     h += "<h1>What changed</h1><p class=files><b>Before</b> " + esc(utf8(a.path)) + "<br><b>After</b> " +
          esc(utf8(b.path)) + "</p><p class=sum>" + esc(summary) + "</p>";
@@ -179,6 +184,8 @@ std::string diff_page(const DiffResult& r) {
     h += "<div class=bar><input type=search id=find placeholder=\"Find an event, segment or setting\" "
          "aria-label=\"Find\"><button id=all>Open or close all</button></div>";
     h += by_object(real, true);
+    if (!rounding.empty())
+        h += group("Rounding only (" + std::to_string(rounding.size()) + ")", kAboutRounding, by_object(rounding, false));
     if (!editor.empty())
         h += group("Editor-only changes (" + std::to_string(editor.size()) + ")",
                    "Names, notes, positions and settings Designer keeps for itself. They do not reach the .fev.",

@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
             std::puts(r.summary.c_str());
             for (const auto& w : r.warnings) std::printf("Warning: %s\n", w.c_str());
             for (const auto& c : r.changes)
-                if (all || !c.editor_only) std::printf("  %s%s\n", line(c).c_str(), c.editor_only ? "  [editor only]" : "");
+                if (all || !c.editor_only) std::printf("  %s%s\n", line(c).c_str(), c.editor_only ? "  [editor only]" : c.rounding ? "  [rounding only]" : "");
             const auto quiet = std::count_if(r.changes.begin(), r.changes.end(), [](const auto& c) { return c.editor_only; });
             if (quiet && !all) std::printf("  (%td editor-only changes not shown; --all shows them)\n", quiet);
         } else {

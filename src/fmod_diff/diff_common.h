@@ -27,4 +27,7 @@ DiffResult diff_files(const std::filesystem::path& before, const std::filesystem
 // The result as a web page that needs no other file.
 std::string diff_page(const DiffResult& result);
 
+inline constexpr const char* kAboutRounding =
+    "These numbers differ only past the 6th digit, which can't be heard. Designer keeps 6 digits when it saves a project.";
+
 std::string utf8(const std::filesystem::path& path);

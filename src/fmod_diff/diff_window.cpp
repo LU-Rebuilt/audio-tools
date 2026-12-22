@@ -203,9 +203,9 @@ void DiffWindow::fill() {
     auto object_name = [&](const FmodChange& c) { return c.object.empty() ? tr("project") : text(c.object); };
 
     if (result_) {
-        std::vector<const FmodChange*> real, editor, filled_in;
+        std::vector<const FmodChange*> real, rounding, editor, filled_in;
         for (const auto& c : result_->changes)
-            (c.filled_in ? filled_in : c.editor_only ? editor : real).push_back(&c);
+            (c.filled_in ? filled_in : c.editor_only ? editor : c.rounding ? rounding : real).push_back(&c);
 
         // One entry for each object, with its settings under it.
         auto by_object = [&](QTreeWidgetItem* parent, const std::vector<const FmodChange*>& list, bool open) {
@@ -226,6 +226,12 @@ void DiffWindow::fill() {
             }
         };
         by_object(tree_->invisibleRootItem(), real, true);
+        if (!rounding.empty()) {
+            auto* g = new QTreeWidgetItem(tree_);
+            heading(g, tr("Rounding only (%1)").arg(rounding.size()));
+            g->setToolTip(0, tr(kAboutRounding));
+            by_object(g, rounding, true);
+        }
         if (!editor.empty()) {
             auto* g = new QTreeWidgetItem(tree_);
             heading(g, tr("Editor-only changes (%1)").arg(editor.size()));
