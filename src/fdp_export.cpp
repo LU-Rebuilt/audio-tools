@@ -287,7 +287,9 @@ int main(int argc, char* argv[]) {
                                                looped.count({audio_tools::lower(n.bank), fev_index}) > 0);
                     if (n.music && n.max_seconds > 0) {
                         // A music file must still give each segment its stored length.
-                        auto cap = static_cast<uint32_t>(n.max_seconds * rate) - 1;
+                        // Stay 10 ms short of the limit: when Designer saves a project it
+                        // notes each file's length to 6 digits, and builds from that.
+                        auto cap = static_cast<uint32_t>((n.max_seconds - 0.01) * rate);
                         if (src.frames > cap) {
                             printf("  note: %s cut from %u to %u frames to keep its segment's length\n",
                                    n.filename.c_str(), src.frames, cap);

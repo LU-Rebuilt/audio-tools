@@ -106,6 +106,22 @@ A file several banks share is written once. Audio is decoded as for `fdp_export`
 
 **`--raw`** also writes each sample's encoded data exactly as the bank holds it, to `Raw/<bank>/<index>.mpeg|.pcm`. **`--verify`** (with `--raw`) then rebuilds every bank from the manifest and the raw data alone, computing both header checksums, encrypts it and compares it with the original. All 98 banks of the 1.10.64 client rebuild byte-identical.
 
+### fmod_diff
+
+Show what changed between two `.fev` files, or two FMOD Designer projects (`.fdp`).
+
+```
+fmod_diff [--text | --html FILE] [--all] <before> <after>
+```
+
+It opens a page in the browser that lists every setting that differs, by the name of its event, sound definition, music segment and so on. On Windows, drop both files onto `fmod_diff.exe` together. `--text` prints the list instead, and `--html` writes the page to a file.
+
+**Projects.** Changes that only matter inside Designer are hidden unless asked for: window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
+
+**Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. `fmod_diff` names any such segment.
+
+The exit code is 0 when the files are identical, 1 when they differ and 2 on an error.
+
 ### ndaudio_dump
 
 Read, check and rebuild the client's NDAudio tables, `NDAudioMixer.dat` and `NDAudioMetaEvents.dat`. These hold the mixer programs (mix snapshots such as Death, Silence or Reverb_Cave), each category's volume, filter and reverb under each program, and the meta event sets that map abstract sounds (Footstep, Pet_Approval) to FMOD events.

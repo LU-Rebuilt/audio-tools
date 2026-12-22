@@ -28,6 +28,9 @@ target_link_libraries(fmod_extract PRIVATE lu_assets)
 add_executable(fsb_splice src/fsb_splice.cpp)
 target_link_libraries(fsb_splice PRIVATE lu_assets)
 
+add_executable(fmod_diff src/fmod_diff.cpp)
+target_link_libraries(fmod_diff PRIVATE lu_assets)
+
 add_executable(ndaudio_dump src/ndaudio_dump.cpp)
 target_link_libraries(ndaudio_dump PRIVATE lu_assets)
 
