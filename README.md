@@ -71,10 +71,10 @@ Put the shipped encoded audio back into the banks Designer built from an `fdp_ex
 fsb_splice [--key KEY] <project_dir> <original_fsb_dir> <built_dir> <out_dir>
 ```
 
-- `project_dir` is the `fdp_export` output, with its `lu_audio_sources.tsv`; `original_fsb_dir` holds the banks it was exported from; `built_dir` is Designer's `-b` directory.
+- `project_dir` is the `fdp_export` output, with its `lu_audio_sources.tsv`; `original_fsb_dir` is the game's folder it was exported from, with the banks and the `.fev`; `built_dir` is Designer's `-b` directory.
 - For each built sample whose source file still has the MD5 `fdp_export` wrote, the sample gets the shipped sample's encoded data, length, loop points, mode, frequency and channel count back. Its name, position and the project's settings for it stay as Designer built them. Added and edited files, and samples whose loop setting the project changed, keep Designer's encoding.
 - Both header checksums are recomputed when the built bank had them. The output is encrypted with the built bank's key, or with `--key`.
-- The FEV needs no change: its bank checksum is the MD5 of the sample names, and the sample indices are the built bank's order.
+- The FEV is copied to `out_dir` too. Designer keeps 6 digits of each number when it saves a project, which rounds a few effect curve points in `ui`, `Weapons` and 1.11's `Ambience_Forbidden_Valley`; `fsb_splice` gives those points their digits back from the game's `.fev`, and leaves any you moved or added. It says whether the result is identical to the game's.
 
 **Results.** Every unchanged project rebuilds its banks byte-identical to the shipped ones: export, a full Designer build, then `fsb_splice`.
 
@@ -129,7 +129,7 @@ fmod_diff [--text | --html FILE] [--all] <before> <after>
 
 **Projects.** Changes that only matter inside Designer are in a closed section, which opens to show them all (`--all` prints them with `--text`): window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
 
-**Rounding.** Designer keeps 6 digits when it saves a project. A few of LU's effect curves have more, so building `ui`, `Weapons` or 1.11's `Ambience_Forbidden_Valley` after saving it in Designer moves some points by less than a millionth. That can't be heard, and FMOD Diff lists it in a section of its own.
+**Rounding.** Designer keeps 6 digits when it saves a project. A few of LU's effect curves have more, so building `ui`, `Weapons` or 1.11's `Ambience_Forbidden_Valley` after saving it in Designer moves some points by less than a millionth. That can't be heard, FMOD Diff lists it in a section of its own, and `fsb_splice` undoes it.
 
 **Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. FMOD Diff names any such segment.
 

@@ -4,9 +4,9 @@
 //
 // Usage: fsb_splice [--key KEY] <project_dir> <original_fsb_dir> <built_dir> <out_dir>
 //   project_dir       the fdp_export output: the .fdp, its audio and lu_audio_sources.tsv
-//   original_fsb_dir  the game's .fsb files the project was exported from
-//   built_dir         where Designer wrote the new .fsb files (its -b directory)
-//   out_dir           where the spliced .fsb files go (may be built_dir)
+//   original_fsb_dir  the game's folder the project was exported from: its .fsb and .fev files
+//   built_dir         where Designer wrote the new .fsb and .fev files (its -b directory)
+//   out_dir           where the finished files go (may be built_dir)
 //   --key KEY         encrypt the output with KEY (default: the built bank's own key;
 //                     an unencrypted built bank stays unencrypted)
 //
@@ -19,10 +19,14 @@
 // Edited, added and placeholder files keep Designer's encoding, as does a sample
 // whose loop setting the project changed.
 //
-// The FEV needs no change: its bank checksum is the MD5 of the sample names and its
-// sample indices are the built bank's order, and neither moves.
+// The FEV is copied along. Its bank checksum is the MD5 of the sample names and its sample
+// indices are the built bank's order, and neither moves. Effect curve points that Designer
+// rounded when the project was saved get their digits back (fev_restore_rounded_points).
 
 #include "audio_sources.h"
+#include "fmod/fev/fev_reader.h"
+#include "fmod/fev/fev_restore.h"
+#include "fmod/fev/fev_writer.h"
 #include "fmod/fsb/fsb_reader.h"
 #include "fmod/fsb/fsb_writer.h"
 
@@ -79,13 +83,37 @@ int main(int argc, char** argv) {
         std::map<std::string, std::vector<const audio_tools::AudioSource*>> by_bank;
         for (const auto& s : sources) by_bank[lower(s.bank)].push_back(&s);
 
-        std::map<std::string, fs::path> originals;
-        for (const auto& e : fs::directory_iterator(orig_dir))
-            if (lower(e.path().extension().string()) == ".fsb") originals[lower(e.path().stem().string())] = e.path();
+        std::map<std::string, fs::path> originals, original_fevs;
+        for (const auto& e : fs::directory_iterator(orig_dir)) {
+            const std::string ext = lower(e.path().extension().string());
+            if (ext == ".fsb") originals[lower(e.path().stem().string())] = e.path();
+            if (ext == ".fev") original_fevs[lower(e.path().stem().string())] = e.path();
+        }
 
         fs::create_directories(out_dir);
         int banks = 0, kept_total = 0, new_total = 0;
         for (const auto& e : fs::directory_iterator(built_dir)) {
+            if (lower(e.path().extension().string()) == ".fev") {
+                auto bytes = read_file(e.path());
+                size_t restored = 0;
+                if (auto it = original_fevs.find(lower(e.path().stem().string())); it != original_fevs.end()) {
+                    const auto was = read_file(it->second);
+                    FevFile fev = fev_parse(bytes);
+                    // Only when it can be written back exactly as it is.
+                    if (fev_write(fev) == bytes && (restored = fev_restore_rounded_points(fev, fev_parse(was))) > 0)
+                        bytes = fev_write(fev);
+                    printf("%s: %s", e.path().filename().string().c_str(),
+                           bytes == was ? "identical to the game's" : "differs from the game's, as the project was changed");
+                } else {
+                    printf("%s: no .fev of that name in %s to compare with", e.path().filename().string().c_str(),
+                           orig_dir.string().c_str());
+                }
+                if (restored) printf(" (%zu curve point(s) got the digits back that Designer rounded)", restored);
+                printf("\n");
+                std::ofstream(out_dir / e.path().filename(), std::ios::binary)
+                    .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                continue;
+            }
             if (lower(e.path().extension().string()) != ".fsb") continue;
             const std::string bank = lower(e.path().stem().string());
             auto built_bytes = read_file(e.path());
