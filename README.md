@@ -106,23 +106,28 @@ A file several banks share is written once. Audio is decoded as for `fdp_export`
 
 **`--raw`** also writes each sample's encoded data exactly as the bank holds it, to `Raw/<bank>/<index>.mpeg|.pcm`. **`--verify`** (with `--raw`) then rebuilds every bank from the manifest and the raw data alone, computing both header checksums, encrypts it and compares it with the original. All 98 banks of the 1.10.64 client rebuild byte-identical.
 
-### fmod_diff
+### FMOD Diff
 
-Show what changed between two `.fev` files, or two FMOD Designer projects (`.fdp`).
+See what changed between two `.fev` files, or two FMOD Designer projects (`.fdp`).
+
+**The app** runs on Windows, macOS and Linux, and its download needs nothing else installed:
+- Windows: `fmod_diff_app.exe`
+- macOS: `FMOD Diff.app`. It is not signed by a known developer, so open it the first time with a right click, then Open
+- Linux: `FMOD_Diff.AppImage`
+
+Choose the two files or drop both on the window; the one saved first becomes "before". Every setting that differs is listed under its event, sound definition, music segment and so on, and can be searched and copied. The list updates by itself when either file is built or saved again. File > Save as web page makes a page to send to someone.
+
+**The command** does the same in a terminal, or opens the page in the browser. It exits with 0 when the files are identical, 1 when they differ and 2 on an error.
 
 ```
 fmod_diff [--text | --html FILE] [--all] <before> <after>
 ```
 
-It opens a page in the browser that lists every setting that differs, by the name of its event, sound definition, music segment and so on. On Windows, drop both files onto `fmod_diff.exe` together. `--text` prints the list instead, and `--html` writes the page to a file.
-
 **FMOD versions.** It reads both versions LU used, 4.32 (1.10.64) and 4.36 (1.11), and older `.fev` files, and can compare one version against another. What the two formats store differently is compared by meaning. Settings that only one Designer version writes have a closed section of their own, grouped by setting; the ones with an unusual value are listed with the real changes.
 
-**Projects.** Changes that only matter inside Designer are in a closed section of the page, which opens to show them all (`--all` prints them with `--text`): window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
+**Projects.** Changes that only matter inside Designer are in a closed section, which opens to show them all (`--all` prints them with `--text`): window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
 
-**Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. `fmod_diff` names any such segment.
-
-The exit code is 0 when the files are identical, 1 when they differ and 2 on an error.
+**Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. FMOD Diff names any such segment.
 
 ### ndaudio_dump
 

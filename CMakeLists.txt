@@ -28,8 +28,31 @@ target_link_libraries(fmod_extract PRIVATE lu_assets)
 add_executable(fsb_splice src/fsb_splice.cpp)
 target_link_libraries(fsb_splice PRIVATE lu_assets)
 
-add_executable(fmod_diff src/fmod_diff.cpp)
+add_executable(fmod_diff src/fmod_diff/main_cli.cpp src/fmod_diff/diff_common.cpp)
 target_link_libraries(fmod_diff PRIVATE lu_assets)
+
+# The FMOD Diff app, when Qt 6 is there.
+option(AUDIO_TOOLS_BUILD_APP "Build the FMOD Diff app (needs Qt 6)" ON)
+if(AUDIO_TOOLS_BUILD_APP)
+    find_package(Qt6 QUIET COMPONENTS Widgets)
+    if(Qt6_FOUND)
+        qt_add_executable(fmod_diff_app WIN32 MACOSX_BUNDLE
+            src/fmod_diff/main_app.cpp
+            src/fmod_diff/diff_window.cpp src/fmod_diff/diff_window.h
+            src/fmod_diff/diff_common.cpp)
+        set_target_properties(fmod_diff_app PROPERTIES
+            AUTOMOC ON
+            AUTORCC ON
+            MACOSX_BUNDLE_BUNDLE_NAME "FMOD Diff"
+            MACOSX_BUNDLE_GUI_IDENTIFIER com.lu-rebuilt.fmod-diff
+            MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+            MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+        target_link_libraries(fmod_diff_app PRIVATE lu_assets Qt6::Widgets)
+        qt_add_resources(fmod_diff_app icon PREFIX / BASE packaging FILES packaging/fmod-diff.png)
+    else()
+        message(STATUS "Qt 6 not found: not building the FMOD Diff app")
+    endif()
+endif()
 
 add_executable(ndaudio_dump src/ndaudio_dump.cpp)
 target_link_libraries(ndaudio_dump PRIVATE lu_assets)

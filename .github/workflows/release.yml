@@ -33,11 +33,19 @@ jobs:
 
 
 
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y zlib1g-dev libsqlite3-dev libgl1-mesa-dev
+          sudo apt-get install -y zlib1g-dev libsqlite3-dev libgl1-mesa-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -49,21 +57,9 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Package (Linux/macOS)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir -p dist
-          cp build/fsb_extract build/fev_downgrade build/fdp_export build/fmod_extract build/ndaudio_dump build/fmod_diff dist/ 2>/dev/null || true
-          tar -czf ${{ matrix.artifact }}.tar.gz -C dist .
-
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: bash
-        run: |
-          mkdir -p dist
-          cp build/Release/*.exe dist/ 2>/dev/null || true
-          
-          7z a ${{ matrix.artifact }}.zip ./dist/*
+        run: packaging/package.sh ${{ matrix.artifact }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

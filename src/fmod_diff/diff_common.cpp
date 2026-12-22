@@ -1,35 +1,29 @@
-// fmod_diff: what changed between two .fev files, or two FMOD Designer projects (.fdp).
-#include "fmod/diff/fmod_diff.h"
+#include "diff_common.h"
+
 #include "fmod/fev/fev_reader.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <string>
-#include <vector>
+#include <stdexcept>
 
 namespace fs = std::filesystem;
 using namespace lu::assets;
 
+std::string utf8(const fs::path& path) {
+    const auto s = path.u8string();
+    return {s.begin(), s.end()};
+}
+
 namespace {
 
-struct Input {
-    fs::path path;
-    std::string bytes;
-    bool project = false;
-    FmodNode tree;
-};
-
-Input load(const char* arg) {
-    Input in;
-    in.path = arg;
+DiffInput load_input(const fs::path& path) {
+    DiffInput in;
+    in.path = path;
     std::ifstream f(in.path, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot open " + in.path.string());
+    if (!f) throw std::runtime_error("cannot open " + utf8(in.path));
     in.bytes.assign(std::istreambuf_iterator<char>(f), {});
     const std::string magic = in.bytes.substr(0, 4);
     in.project = magic != "FEV1" && magic != "RIFF";
@@ -37,18 +31,6 @@ Input load(const char* arg) {
         ? fmod_tree_from_project(in.bytes)
         : fmod_tree(fev_parse({reinterpret_cast<const uint8_t*>(in.bytes.data()), in.bytes.size()}));
     return in;
-}
-
-std::string line(const FmodChange& c) {
-    std::string s = c.object.empty() ? "project" : c.object;
-    if (!c.field.empty()) s += ": " + c.field;
-    switch (c.type) {
-        case FmodChange::Type::Changed: return s + ": " + c.before + " -> " + c.after;
-        case FmodChange::Type::Added: return c.field.empty() ? "added " + s : s + ": added, " + c.after;
-        case FmodChange::Type::Removed: return c.field.empty() ? "removed " + s : s + ": removed, was " + c.before;
-        case FmodChange::Type::Reordered: return s + " changed";
-    }
-    return s;
 }
 
 std::string esc(const std::string& s) {
@@ -69,8 +51,8 @@ std::string seconds(double v) {
     return b;
 }
 
-std::string risk_line(const FmodLengthRisk& r, const Input& in) {
-    return "In " + in.path.filename().string() + ", segment " + r.segment + " can build as " + seconds(r.shorter) +
+std::string risk_line(const FmodLengthRisk& r, const DiffInput& in) {
+    return "In " + utf8(in.path.filename()) + ", segment " + r.segment + " can build as " + seconds(r.shorter) +
            " s or " + seconds(r.longer) + " s. Its file " + r.file + " is noted as " + r.noted_length +
            " s, right between two beats, so rounding decides.";
 }
@@ -158,13 +140,41 @@ std::string group(const std::string& title, const std::string& about, const std:
     return "<details class=group><summary>" + esc(title) + "</summary><p>" + esc(about) + "</p>" + body + "</details>";
 }
 
-std::string page(const Input& a, const Input& b, const std::vector<FmodChange>& changes,
-                 const std::string& summary, const std::vector<std::string>& warnings) {
+}  // namespace
+
+DiffResult diff_files(const fs::path& before, const fs::path& after) {
+    DiffResult r;
+    r.before = load_input(before);
+    r.after = load_input(after);
+    const DiffInput &a = r.before, &b = r.after;
+    if (a.project != b.project) throw std::runtime_error("Give two .fev files or two .fdp files, not one of each.");
+    r.changes = fmod_diff(a.tree, b.tree);
+    const auto real = std::count_if(r.changes.begin(), r.changes.end(), [](const auto& c) { return !c.editor_only; });
+
+    if (a.bytes == b.bytes) r.summary = "The files are identical.";
+    else if (r.changes.empty()) r.summary = "The files differ, but not in anything this tool reads.";
+    else if (real == 0 && a.project) r.summary = "Nothing that Designer builds into the .fev has changed.";
+    else r.summary = std::to_string(real) + (real == 1 ? " change." : " changes.");
+    if (!a.project && a.bytes != b.bytes) {
+        size_t n = 0;
+        for (size_t i = 0; i < std::min(a.bytes.size(), b.bytes.size()); ++i) n += a.bytes[i] != b.bytes[i];
+        r.summary += a.bytes.size() == b.bytes.size()
+                         ? " The files are the same size, and " + std::to_string(n) + (n == 1 ? " byte differs." : " bytes differ.")
+                         : " The files are " + std::to_string(a.bytes.size()) + " and " + std::to_string(b.bytes.size()) + " bytes.";
+    }
+    if (a.project)
+        for (const DiffInput* in : {&a, &b})
+            for (const auto& risk : fmod_length_risks(in->bytes)) r.warnings.push_back(risk_line(risk, *in));
+    return r;
+}
+
+std::string diff_page(const DiffResult& r) {
+    const auto& [a, b, changes, summary, warnings] = r;
     Changes real, editor, filled_in;
     for (const auto& c : changes) (c.filled_in ? filled_in : c.editor_only ? editor : real).push_back(&c);
     std::string h = kPage;
-    h += "<h1>What changed</h1><p class=files><b>Before</b> " + esc(a.path.string()) + "<br><b>After</b> " +
-         esc(b.path.string()) + "</p><p class=sum>" + esc(summary) + "</p>";
+    h += "<h1>What changed</h1><p class=files><b>Before</b> " + esc(utf8(a.path)) + "<br><b>After</b> " +
+         esc(utf8(b.path)) + "</p><p class=sum>" + esc(summary) + "</p>";
     for (const auto& w : warnings) h += "<p class=warn>" + esc(w) + "</p>";
     h += "<div class=bar><input type=search id=find placeholder=\"Find an event, segment or setting\" "
          "aria-label=\"Find\"><button id=all>Open or close all</button></div>";
@@ -178,96 +188,4 @@ std::string page(const Input& a, const Input& b, const std::vector<FmodChange>& 
                    "Only one of the two files has these settings at all, and most objects have the same value.",
                    by_setting(filled_in));
     return h + "<p id=none class=none hidden>Nothing found.</p>" + kScript;
-}
-
-bool open_in_browser(const fs::path& p) {
-#ifdef _WIN32
-    const std::string cmd = "start \"\" \"" + p.string() + "\"";
-#elif defined(__APPLE__)
-    const std::string cmd = "open \"" + p.string() + "\"";
-#else
-    const std::string cmd = "xdg-open \"" + p.string() + "\" >/dev/null 2>&1";
-#endif
-    return std::system(cmd.c_str()) == 0;
-}
-
-int usage() {
-    std::puts("usage: fmod_diff [--text | --html FILE] [--all] <before> <after>\n"
-              "\n"
-              "Shows what changed between two .fev files, or two FMOD Designer projects (.fdp).\n"
-              "By default it opens a page in the browser. On Windows, two files can also be\n"
-              "dropped onto fmod_diff.exe together.\n"
-              "\n"
-              "  --text       print the changes instead\n"
-              "  --html FILE  write the page to FILE, without opening it\n"
-              "  --all        with --text, also print changes that only matter inside Designer\n"
-              "\n"
-              "Exit code: 0 the files match, 1 they differ, 2 error.");
-    return 2;
-}
-
-}  // namespace
-
-int main(int argc, char** argv) {
-    bool text_only = false, all = false;
-    std::string html;
-    std::vector<const char*> files;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "--text") text_only = true;
-        else if (a == "--all") all = true;
-        else if (a == "--html" && i + 1 < argc) html = argv[++i];
-        else if (a.starts_with("--")) return usage();
-        else files.push_back(argv[i]);
-    }
-    if (files.size() != 2 || (text_only && !html.empty())) return usage();
-
-    try {
-        const Input a = load(files[0]), b = load(files[1]);
-        if (a.project != b.project) throw std::runtime_error("give two .fev files or two .fdp files, not one of each");
-        const auto changes = fmod_diff(a.tree, b.tree);
-        const auto quiet = static_cast<size_t>(
-            std::count_if(changes.begin(), changes.end(), [](const auto& c) { return c.editor_only; }));
-        const size_t real = changes.size() - quiet;
-
-        std::string summary;
-        if (a.bytes == b.bytes) summary = "The files are identical.";
-        else if (changes.empty())
-            summary = "The files differ, but not in anything this tool reads.";
-        else if (real == 0) summary = "Nothing that Designer builds into the .fev has changed.";
-        else summary = std::to_string(real) + (real == 1 ? " change." : " changes.");
-        if (!a.project && a.bytes != b.bytes) {
-            size_t n = 0;
-            for (size_t i = 0; i < std::min(a.bytes.size(), b.bytes.size()); ++i) n += a.bytes[i] != b.bytes[i];
-            summary += a.bytes.size() == b.bytes.size()
-                           ? " The files are the same size, and " + std::to_string(n) + (n == 1 ? " byte differs." : " bytes differ.")
-                           : " The files are " + std::to_string(a.bytes.size()) + " and " + std::to_string(b.bytes.size()) + " bytes.";
-        }
-        std::vector<std::string> warnings;
-        if (a.project)
-            for (const Input* in : {&a, &b})
-                for (const auto& r : fmod_length_risks(in->bytes)) warnings.push_back(risk_line(r, *in));
-
-        if (text_only) {
-            std::puts(summary.c_str());
-            for (const auto& w : warnings) std::printf("Warning: %s\n", w.c_str());
-            for (const auto& c : changes)
-                if (all || !c.editor_only) std::printf("  %s%s\n", line(c).c_str(), c.editor_only ? "  [editor only]" : "");
-            if (quiet && !all) std::printf("  (%zu editor-only changes not shown; --all shows them)\n", quiet);
-        } else {
-            const bool open = html.empty();
-            const fs::path out = open ? fs::temp_directory_path() / ("fmod_diff_" + std::to_string(
-                std::chrono::system_clock::now().time_since_epoch().count()) + ".html") : fs::path(html);
-            std::ofstream f(out, std::ios::binary);
-            f << page(a, b, changes, summary, warnings);
-            f.close();
-            if (!f) throw std::runtime_error("cannot write " + out.string());
-            std::puts(summary.c_str());
-            if (!open || !open_in_browser(out)) std::printf("Page: %s\n", out.string().c_str());
-        }
-        return a.bytes == b.bytes ? 0 : 1;
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "error: %s\n", e.what());
-        return 2;
-    }
 }

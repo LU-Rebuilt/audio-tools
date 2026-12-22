@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=FMOD Diff
+Comment=See what changed between two FMOD .fev or .fdp files
+Exec=fmod_diff_app %F
+Icon=fmod-diff
+Categories=AudioVideo;Audio;Development;

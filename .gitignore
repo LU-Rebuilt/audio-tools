@@ -49,3 +49,4 @@ PLAN.md
 docker/win64-build/
 
 .mcp.json
+dist/

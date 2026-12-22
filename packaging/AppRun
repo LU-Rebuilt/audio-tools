@@ -1,0 +1,3 @@
+#!/bin/sh
+# Start the program from its own folder: through a link, newer Qt does not find its plugins.
+exec "$(dirname "$(readlink -f "$0")")/usr/bin/fmod_diff_app" "$@"
