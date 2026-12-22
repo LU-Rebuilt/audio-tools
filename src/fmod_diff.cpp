@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -83,54 +84,100 @@ main{max-width:1100px;margin:auto;padding:28px 20px 80px}h1{font-size:22px;margi
 .files b{color:var(--fg);font-weight:600}.sum{font-size:17px;margin:0 0 16px}
 .warn{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:10px 14px;margin:0 0 12px}
 .bar{display:flex;gap:16px;flex-wrap:wrap;align-items:center;position:sticky;top:0;background:var(--bg);padding:10px 0;border-bottom:1px solid var(--line);margin-bottom:14px}
-input[type=search]{flex:1;min-width:200px;font:inherit;padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:inherit}
-section{margin:0 0 18px}h2{font-size:15px;margin:0 0 4px;overflow-wrap:anywhere}h2 small{color:var(--dim);font-weight:400}
+button{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:inherit;cursor:pointer}input[type=search]{flex:1;min-width:200px;font:inherit;padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:inherit}
+h2{font-size:15px;margin:0;overflow-wrap:anywhere}h2 small{color:var(--dim);font-weight:400}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);table-layout:fixed}
 td{padding:6px 10px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}tr:first-child td{border-top:0}td:first-child{width:30%;color:var(--dim)}
-.o{color:var(--old);background:var(--oldbg)}.n{color:var(--new);background:var(--newbg)}.q{opacity:.65}.none{color:var(--dim)}
+.o{color:var(--old);background:var(--oldbg)}.n{color:var(--new);background:var(--newbg)}.none{color:var(--dim)}
+summary{cursor:pointer}summary h2{display:inline}details.group{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:18px 0}
+details.group>summary{font-weight:600}details.group>p{color:var(--dim);margin:6px 0 14px}details.item{margin:0 0 14px}details.item>summary{margin-bottom:4px}
+details.group[open]>summary{margin-bottom:8px}
 </style></head><body><main>)PAGE";
 
 const char* kScript = R"PAGE(<script>
-const find=document.getElementById('find'),quiet=document.getElementById('quiet'),none=document.getElementById('none');
-function show(){const t=find.value.toLowerCase();let any=false;
-for(const s of document.querySelectorAll('section')){let left=0;const head=s.querySelector('h2').textContent.toLowerCase();
-for(const r of s.querySelectorAll('tr')){const ok=(!r.classList.contains('q')||quiet.checked)&&(!t||head.includes(t)||r.textContent.toLowerCase().includes(t));r.hidden=!ok;left+=ok}
-s.hidden=!left;any=any||left>0}none.hidden=any}
-find.oninput=quiet.onchange=show;show();
+const find=document.getElementById('find'),none=document.getElementById('none');
+const items=[...document.querySelectorAll('details.item')],groups=[...document.querySelectorAll('details.group')];
+for(const d of [...items,...groups])d.dataset.open=d.open?1:'';
+find.oninput=()=>{const t=find.value.trim().toLowerCase();let any=false;
+for(const d of items){const head=d.querySelector('summary').textContent.toLowerCase().includes(t);let left=0;
+for(const r of d.querySelectorAll('tr')){const ok=!t||head||r.textContent.toLowerCase().includes(t);r.hidden=!ok;left+=ok}
+d.hidden=!left;d.open=t?left>0:!!d.dataset.open;any=any||left>0}
+for(const g of groups){const hit=[...g.querySelectorAll('details.item')].some(d=>!d.hidden);g.hidden=!hit;g.open=t?hit:!!g.dataset.open}
+none.hidden=any||!t};
+document.getElementById('all').onclick=e=>{const open=[...items,...groups].some(d=>!d.open);
+for(const d of [...items,...groups])d.open=open};
 </script></main></body></html>)PAGE";
 
+using Changes = std::vector<const FmodChange*>;
+
+std::string row(const FmodChange& c, const std::string& first) {
+    const bool whole = c.field.empty();
+    std::string h = "<tr><td>" + esc(first) + "</td>";
+    if (c.type == FmodChange::Type::Reordered) return h + "<td colspan=2>changed</td></tr>";
+    h += c.type == FmodChange::Type::Added ? "<td class=none>not there</td>"
+                                           : "<td class=o>" + esc(whole ? "there" : c.before) + "</td>";
+    h += c.type == FmodChange::Type::Removed ? "<td class=none>not there</td>"
+                                             : "<td class=n>" + esc(whole ? "there" : c.after) + "</td>";
+    return h + "</tr>";
+}
+
+// One block for each object, with its settings.
+std::string by_object(const Changes& list, bool open) {
+    std::string h;
+    for (size_t i = 0; i < list.size();) {
+        const std::string& object = list[i]->object;
+        const size_t cut = object.rfind(" / ");
+        h += std::string("<details class=item") + (open ? " open" : "") + "><summary><h2>" +
+             esc(object.empty() ? "project" : cut == std::string::npos ? object : object.substr(cut + 3));
+        if (cut != std::string::npos) h += " <small>in " + esc(object.substr(0, cut)) + "</small>";
+        h += "</h2></summary><table>";
+        for (; i < list.size() && list[i]->object == object; ++i)
+            h += row(*list[i], list[i]->field.empty() ? "the whole entry" : list[i]->field);
+        h += "</table></details>";
+    }
+    return h;
+}
+
+// One block for each setting, with the objects that have it.
+std::string by_setting(const Changes& list) {
+    std::map<std::string, Changes> settings;
+    for (const auto* c : list) settings[c->kind + ": " + c->field].push_back(c);
+    std::string h;
+    for (const auto& [name, objects] : settings) {
+        const auto& c = *objects[0];
+        const bool added = c.type == FmodChange::Type::Added;
+        h += "<details class=item><summary><h2>" + esc(name) + " <small>" + (added ? "added, " : "removed, was ") +
+             esc(added ? c.after : c.before) + ", on " + std::to_string(objects.size()) + "</small></h2></summary><table>";
+        for (const auto* o : objects) h += row(*o, o->object.empty() ? "project" : o->object);
+        h += "</table></details>";
+    }
+    return h;
+}
+
+std::string group(const std::string& title, const std::string& about, const std::string& body) {
+    return "<details class=group><summary>" + esc(title) + "</summary><p>" + esc(about) + "</p>" + body + "</details>";
+}
+
 std::string page(const Input& a, const Input& b, const std::vector<FmodChange>& changes,
-                 const std::string& summary, const std::vector<std::string>& warnings, size_t quiet) {
+                 const std::string& summary, const std::vector<std::string>& warnings) {
+    Changes real, editor, filled_in;
+    for (const auto& c : changes) (c.filled_in ? filled_in : c.editor_only ? editor : real).push_back(&c);
     std::string h = kPage;
     h += "<h1>What changed</h1><p class=files><b>Before</b> " + esc(a.path.string()) + "<br><b>After</b> " +
          esc(b.path.string()) + "</p><p class=sum>" + esc(summary) + "</p>";
     for (const auto& w : warnings) h += "<p class=warn>" + esc(w) + "</p>";
     h += "<div class=bar><input type=search id=find placeholder=\"Find an event, segment or setting\" "
-         "aria-label=\"Find\"><label" + std::string(quiet ? "" : " hidden") +
-         "><input type=checkbox id=quiet> Show " + std::to_string(quiet) + " editor-only changes</label></div>";
-    for (size_t i = 0; i < changes.size();) {
-        const std::string& object = changes[i].object;
-        const size_t cut = object.rfind(" / ");
-        h += "<section><h2>" + esc(object.empty() ? "project" : cut == std::string::npos ? object : object.substr(cut + 3));
-        if (cut != std::string::npos) h += " <small>in " + esc(object.substr(0, cut)) + "</small>";
-        h += "</h2><table>";
-        for (; i < changes.size() && changes[i].object == object; ++i) {
-            const auto& c = changes[i];
-            const bool whole = c.field.empty();
-            h += c.editor_only ? "<tr class=q><td>" : "<tr><td>";
-            h += esc(whole ? "the whole entry" : c.field) + "</td>";
-            if (c.type == FmodChange::Type::Reordered) h += "<td colspan=2>changed</td>";
-            else {
-                h += c.type == FmodChange::Type::Added ? "<td class=none>not there</td>"
-                                                      : "<td class=o>" + esc(whole ? "there" : c.before) + "</td>";
-                h += c.type == FmodChange::Type::Removed ? "<td class=none>not there</td>"
-                                                        : "<td class=n>" + esc(whole ? "there" : c.after) + "</td>";
-            }
-            h += "</tr>";
-        }
-        h += "</table></section>";
-    }
-    return h + "<p id=none class=none hidden>Nothing to show.</p>" + kScript;
+         "aria-label=\"Find\"><button id=all>Open or close all</button></div>";
+    h += by_object(real, true);
+    if (!editor.empty())
+        h += group("Editor-only changes (" + std::to_string(editor.size()) + ")",
+                   "Names, notes, positions and settings Designer keeps for itself. They do not reach the .fev.",
+                   by_object(editor, false));
+    if (!filled_in.empty())
+        h += group("Settings only one Designer version has (" + std::to_string(filled_in.size()) + ")",
+                   "Only one of the two files has these settings at all, and most objects have the same value.",
+                   by_setting(filled_in));
+    return h + "<p id=none class=none hidden>Nothing found.</p>" + kScript;
 }
 
 bool open_in_browser(const fs::path& p) {
@@ -212,7 +259,7 @@ int main(int argc, char** argv) {
             const fs::path out = open ? fs::temp_directory_path() / ("fmod_diff_" + std::to_string(
                 std::chrono::system_clock::now().time_since_epoch().count()) + ".html") : fs::path(html);
             std::ofstream f(out, std::ios::binary);
-            f << page(a, b, changes, summary, warnings, quiet);
+            f << page(a, b, changes, summary, warnings);
             f.close();
             if (!f) throw std::runtime_error("cannot write " + out.string());
             std::puts(summary.c_str());
