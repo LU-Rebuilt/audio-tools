@@ -1,0 +1,172 @@
+name: Build
+
+# The one build that CI, Nightly and Release share. Linux goes first: a mistake that shows
+# there costs no Windows or macOS machine.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Start of the archives' names
+        type: string
+        required: true
+      test_arm64:
+        description: Also run the tests on an arm64 Mac (scarce, so not for every push to main)
+        type: boolean
+        default: false
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev libsqlite3-dev libgl1-mesa-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package
+        shell: bash
+        run: packaging/package.sh ${{ inputs.artifact }}-linux-x86_64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-linux-x86_64
+          path: ${{ inputs.artifact }}-linux-*
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package
+        shell: bash
+        run: packaging/package.sh ${{ inputs.artifact }}-windows-x86_64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-windows-x86_64
+          path: ${{ inputs.artifact }}-windows-*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (x86_64 and arm64)
+    needs: linux
+    # Intel machines: GitHub reports a capacity shortage only for its arm64 Macs, whose jobs are
+    # cancelled when no machine turns up. Xcode builds both architectures here; this machine
+    # runs the x86_64 tests. Not macos-26: its SDK has no AGL, which Qt 6.7 links.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      # Homebrew's libraries are for one architecture only; the system's are for both.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" "-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/homebrew"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package
+        shell: bash
+        run: |
+          for f in fsb_extract fev_downgrade fdp_export fmod_extract fsb_splice ndaudio_dump fmod_diff \
+                   fmod_diff_app.app/Contents/MacOS/fmod_diff_app; do
+            lipo "build/$f" -verify_arch x86_64 arm64
+          done
+          packaging/package.sh ${{ inputs.artifact }}-macos-arm64
+          # One archive for both architectures, under both of the names people download.
+          cp ${{ inputs.artifact }}-macos-arm64.tar.gz ${{ inputs.artifact }}-macos-x86_64.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-macos
+          path: ${{ inputs.artifact }}-macos-*
+          if-no-files-found: error
+
+  macos-arm64:
+    name: macOS arm64 tests
+    needs: [windows, macos]
+    if: inputs.test_arm64
+    # Last, when all else has passed, because these machines are scarce (see above).
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package and start the app
+        run: packaging/package.sh arm64-check
