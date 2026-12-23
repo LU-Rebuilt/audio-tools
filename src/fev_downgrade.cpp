@@ -24,6 +24,7 @@
 #include "fmod/fev/fev_convert.h"
 #include "fmod/fev/fev_reader.h"
 #include "fmod/fev/fev_writer.h"
+#include "write_file.h"
 
 namespace fs = std::filesystem;
 using namespace lu::assets;
@@ -36,9 +37,7 @@ static std::vector<uint8_t> read_file(const fs::path& p) {
 
 static void write_file(const fs::path& p, const std::vector<uint8_t>& d) {
     if (p.has_parent_path()) fs::create_directories(p.parent_path());
-    std::ofstream f(p, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot write " + p.string());
-    f.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    audio_tools::write_file(p, d.data(), d.size());
 }
 
 // Returns false on failure (message already printed).

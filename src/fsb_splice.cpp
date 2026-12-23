@@ -29,6 +29,7 @@
 #include "fmod/fev/fev_writer.h"
 #include "fmod/fsb/fsb_reader.h"
 #include "fmod/fsb/fsb_writer.h"
+#include "write_file.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -110,8 +111,7 @@ int main(int argc, char** argv) {
                 }
                 if (restored) printf(" (%zu curve point(s) got the digits back that Designer rounded)", restored);
                 printf("\n");
-                std::ofstream(out_dir / e.path().filename(), std::ios::binary)
-                    .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                audio_tools::write_file(out_dir / e.path().filename(), bytes.data(), bytes.size());
                 continue;
             }
             if (lower(e.path().extension().string()) != ".fsb") continue;
@@ -151,12 +151,20 @@ int main(int argc, char** argv) {
                     if (src->index >= orig.samples.size() || !fsb_sample_built_from(orig.samples[src->index], src->filename))
                         continue;
                     const auto& oh = orig.samples[src->index];
-                    if ((oh.mode & 0x7u) != (h.mode & 0x7u) || oh.extra_header_data.size() != h.extra_header_data.size()) {
-                        printf("  %s: '%s' keeps its new encoding (loop setting or header changed)\n",
+                    auto d = fsb_sample_data(orig, orig_bytes, src->index);
+                    // Built from an unchanged project, all of this comes out as shipped (20,098
+                    // samples of 1.10.64 and 1.11). Otherwise the project's settings were changed.
+                    FsbMpegInfo was, now;
+                    fsb_mpeg_info(d, was);
+                    fsb_mpeg_info(fsb_sample_data(built, built_bytes, i), now);
+                    if (oh.mode != h.mode || oh.default_freq != h.default_freq || oh.num_channels != h.num_channels ||
+                        oh.length_samples != h.length_samples || oh.compressed_size != h.compressed_size ||
+                        was.layer != now.layer || oh.extra_header_data.size() != h.extra_header_data.size()) {
+                        printf("  %s: '%s' keeps its new encoding (the project's codec, quality, sample rate or loop "
+                               "setting for it was changed)\n",
                                e.path().filename().string().c_str(), h.name.c_str());
                         continue;
                     }
-                    auto d = fsb_sample_data(orig, orig_bytes, src->index);
                     replace[i] = FsbSampleReplacement{oh, {d.begin(), d.end()}};
                     ++kept;
                 }
@@ -165,8 +173,7 @@ int main(int argc, char** argv) {
             auto out = fsb_replace_samples(built, built_bytes, replace);
             const std::string k = key.empty() ? built_key : key;
             if (!k.empty()) out = fsb_encrypt(out, k);
-            std::ofstream(out_dir / e.path().filename(), std::ios::binary)
-                .write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+            audio_tools::write_file(out_dir / e.path().filename(), out.data(), out.size());
             const int fresh = static_cast<int>(built.samples.size()) - kept;
             printf("%s: %d sample(s) with the shipped audio, %d with Designer's\n",
                    e.path().filename().string().c_str(), kept, fresh);

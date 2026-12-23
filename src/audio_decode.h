@@ -15,18 +15,32 @@
 #include <vector>
 
 #include "fmod/fsb/fsb_reader.h"
+#include "write_file.h"
 
 namespace audio_tools {
 
 namespace fs = std::filesystem;
 
+// A command-line argument quoted for the shell std::system uses.
 inline std::string shell_quote(const std::string& s) {
+#ifdef _WIN32
+    return "\"" + s + "\"";   // no Windows file name has a double quote
+#else
     std::string o = "'";
     for (char c : s) {
         if (c == '\'') o += "'\\''";
         else o += c;
     }
     return o + "'";
+#endif
+}
+
+inline bool have_ffmpeg() {
+#ifdef _WIN32
+    return std::system("ffmpeg -version >nul 2>&1") == 0;
+#else
+    return std::system("ffmpeg -version >/dev/null 2>&1") == 0;
+#endif
 }
 
 inline std::string lower(std::string s) {
@@ -66,7 +80,7 @@ inline bool add_loop(const fs::path& file, uint32_t rate, uint32_t start, uint32
     } else {
         return false;
     }
-    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    write_file(file, d.data(), d.size());
     return true;
 }
 
@@ -125,8 +139,7 @@ inline bool write_decoded(const fs::path& dest, std::span<const uint8_t> data, c
     std::vector<fs::path> scratch;
     auto put = [&](std::span<const uint8_t> bytes) {
         fs::path p = tmp_dir / ("sample" + std::to_string(scratch.size()) + ".bin");
-        std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),
-                                                 static_cast<std::streamsize>(bytes.size()));
+        write_file(p, bytes.data(), bytes.size());
         scratch.push_back(p);
         return p;
     };

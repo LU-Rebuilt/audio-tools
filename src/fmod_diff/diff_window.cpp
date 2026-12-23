@@ -116,6 +116,9 @@ DiffWindow::DiffWindow(QWidget* parent) : QMainWindow(parent) {
     reload_.setSingleShot(true);
     reload_.setInterval(500);
     connect(&watcher_, &QFileSystemWatcher::fileChanged, this, [this] { reload_.start(); });
+    connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
+        if (QFileInfo::exists(before_->text()) || QFileInfo::exists(after_->text())) reload_.start();
+    });
     connect(&reload_, &QTimer::timeout, this, &DiffWindow::compare);
 
     compare();
@@ -148,13 +151,20 @@ void DiffWindow::browse(QLineEdit* into) {
 
 void DiffWindow::compare() {
     result_.reset();
-    if (!watcher_.files().isEmpty()) watcher_.removePaths(watcher_.files());
+    if (const auto old = watcher_.files() + watcher_.directories(); !old.isEmpty()) watcher_.removePaths(old);
     QString message;
     if (before_->text().isEmpty() || after_->text().isEmpty()) {
         message = tr("Choose two .fev files, or two .fdp projects, to see what changed. "
                      "You can also drop both onto this window.");
     } else {
-        watcher_.addPaths({before_->text(), after_->text()});
+        QStringList watched;
+        for (const auto* edit : {before_, after_}) {
+            watched << edit->text();
+            // A file that is deleted and written again later is only seen through its folder.
+            if (!QFileInfo::exists(edit->text())) watched << QFileInfo(edit->text()).absolutePath();
+        }
+        watched.removeDuplicates();
+        watcher_.addPaths(watched);
         try {
             result_ = std::make_unique<DiffResult>(diff_files(to_path(before_->text()), to_path(after_->text())));
             message = QString::fromStdString(result_->summary);

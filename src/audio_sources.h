@@ -59,6 +59,8 @@ inline void write_audio_sources(const std::filesystem::path& p, const std::vecto
          "# back for every file whose md5 still matches. md5\tbank\tindex\tpath\tfile\n";
     for (const auto& s : list)
         o << s.md5 << '\t' << s.bank << '\t' << s.index << '\t' << s.path << '\t' << s.filename << '\n';
+    o.close();
+    if (!o) throw std::runtime_error("cannot write " + p.string());
 }
 
 inline std::vector<AudioSource> read_audio_sources(const std::filesystem::path& p) {

@@ -84,6 +84,8 @@ static void write_silent_wav(const fs::path& p, uint32_t frames, uint32_t rate, 
         pcm[i] = static_cast<int16_t>(static_cast<int32_t>(x % 513u) - 256);
     }
     f.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(pcm.size() * 2));
+    f.close();
+    if (!f) throw std::runtime_error("cannot write " + p.string());
 }
 
 int main(int argc, char* argv[]) {
@@ -107,6 +109,9 @@ int main(int argc, char* argv[]) {
     if (fsb_dir.empty()) fsb_dir = fev_path.parent_path();
 
     try {
+        if (!silent && !audio_tools::have_ffmpeg())
+            throw std::runtime_error("ffmpeg was not found: it must be on PATH to decode the audio (--silent-audio "
+                                     "writes placeholders instead)");
         FevFile fev = fev_parse(read_file(fev_path));
         // The project's languages: only a RIFF file lists them (LANG); the downgrade
         // below keeps one language's checksums, so take them first.
@@ -188,7 +193,7 @@ int main(int argc, char* argv[]) {
                    "Designer they are rounded: it sounds the same, but the .fev is no longer byte-identical\n",
                    wrep.points_rounded_on_save);
         fs::path fdp_path = out_dir / (fev.project_name + ".fdp");
-        std::ofstream(fdp_path, std::ios::binary) << fdp;
+        audio_tools::write_file(fdp_path, fdp.data(), fdp.size());
 
         // The audio files the project refers to: its sound definitions' waveforms and
         // its interactive music's segment files.
@@ -215,7 +220,7 @@ int main(int argc, char* argv[]) {
         const auto looped = fev_looped_samples(fev);
         std::set<std::string> drives;
         bool unc = false;
-        int written = 0;
+        int written = 0, undecoded = 0;
         std::vector<audio_tools::AudioSource> sources;
         std::map<std::string, double> music_seconds;   // of the files as written
         for (Need n : needs) {
@@ -307,6 +312,7 @@ int main(int argc, char* argv[]) {
                     sources.push_back({audio_tools::file_md5_hex(out_dir / rel), n.bank, n.index, rel, n.filename});
                     continue;
                 }
+                if (h) ++undecoded;
                 if (!stale) printf("  note: no decodable sample for %s; a silent placeholder was written\n", n.filename.c_str());
             }
             // Each placeholder's content is unique to its (bank, sample): Designer stores
@@ -322,6 +328,9 @@ int main(int argc, char* argv[]) {
         fs::remove_all(out_dir / "_tmp", ec);
         if (!sources.empty()) audio_tools::write_audio_sources(out_dir / audio_tools::AUDIO_SOURCES_FILE, sources);
         printf("%s -> %s (%d audio file(s))\n", fev_path.string().c_str(), fdp_path.string().c_str(), written);
+        if (undecoded && !dopt.allow_lossy)
+            throw std::runtime_error(std::to_string(undecoded) + " sample(s) could not be decoded and are silent in the "
+                                     "project; --allow-lossy accepts that");
         // The project must build the same music however it is used: right away, and after
         // someone has built and saved it in Designer.
         const auto problems = fdp_music_length_problems(fev, music_seconds);

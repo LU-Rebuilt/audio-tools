@@ -16,7 +16,7 @@ Extract audio samples from encrypted FMOD FSB4 sound banks.
 fsb_extract <input.fsb> [output_dir]
 ```
 
-Decrypts the FSB using the FMOD project password, then extracts each audio sample with the appropriate file extension based on codec (MP3, ADPCM, XMA, GSM, PCM).
+Decrypts the FSB using the FMOD project password, then writes each sample exactly as the bank stores it. The extension names the codec: the game's banks hold `.mp2` and `.pcm`. Samples of the same name get their number in the bank added (`Name_17.mp2`). To get playable audio with the original file names, use `fmod_extract`.
 
 ### fev_downgrade
 
@@ -39,7 +39,7 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 
 **Output.** It writes `<out_dir>/<project>.fdp`, and every audio file the project uses at its original path under `<out_dir>`. That covers the sound definitions' waveforms and the interactive music's segment files.
 
-**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file gets its source file's length and loop region back (lu-assets `fsb_source`: from the sample's length and loop points, the FEV's length, and whether a looping sound plays it), so Designer writes the same sample headers back. A loop region is written as a WAV `smpl` loop; Designer 4.32 reads none from AIFF, and no LU AIFF sample has one.
+**Audio.** Each file is decoded from its FSB sample with ffmpeg, which must be on `PATH`. If ffmpeg is missing, or a sample can't be decoded, the export fails (`--allow-lossy` accepts samples that can't be decoded and leaves them silent). It is written in the format its name says (`.wav`, `.aif`, `.ogg`, `.mp3`). Each file gets its source file's length and loop region back (lu-assets `fsb_source`: from the sample's length and loop points, the FEV's length, and whether a looping sound plays it), so Designer writes the same sample headers back. A loop region is written as a WAV `smpl` loop; Designer 4.32 reads none from AIFF, and no LU AIFF sample has one.
 
 **Wrong bank indices.** Some FEVs from 0.190.28 to 1.4.49 hold indices that point at another file's sample. When exactly one sample of the bank carries the file's own name, that one is used, and a `note:` line names the sample the game really played. No 1.10.64 or 1.11 file needs this.
 
@@ -72,7 +72,7 @@ fsb_splice [--key KEY] <project_dir> <original_fsb_dir> <built_dir> <out_dir>
 ```
 
 - `project_dir` is the `fdp_export` output, with its `lu_audio_sources.tsv`; `original_fsb_dir` is the game's folder it was exported from, with the banks and the `.fev`; `built_dir` is Designer's `-b` directory.
-- For each built sample whose source file still has the MD5 `fdp_export` wrote, the sample gets the shipped sample's encoded data, length, loop points, mode, frequency and channel count back. Its name, position and the project's settings for it stay as Designer built them. Added and edited files, and samples whose loop setting the project changed, keep Designer's encoding.
+- For each built sample whose source file still has the MD5 `fdp_export` wrote, the sample gets the shipped sample's encoded data, length, loop points, mode, frequency and channel count back. Its name, position and the project's settings for it stay as Designer built them. Added and edited files, and samples whose codec, quality, sample rate or loop setting the project changed, keep Designer's encoding.
 - Both header checksums are recomputed when the built bank had them. The output is encrypted with the built bank's key, or with `--key`.
 - The FEV is copied to `out_dir` too. Designer keeps 6 digits of each number when it saves a project, which rounds a few effect curve points in `ui`, `Weapons` and 1.11's `Ambience_Forbidden_Valley`; `fsb_splice` gives those points their digits back from the game's `.fev`, and leaves any you moved or added. It says whether the result is identical to the game's.
 
@@ -125,7 +125,7 @@ Choose the two files or drop both on the window; the one saved first becomes "be
 fmod_diff [--text | --html FILE] [--all] <before> <after>
 ```
 
-**FMOD versions.** It reads both versions LU used, 4.32 (1.10.64) and 4.36 (1.11), and older `.fev` files, and can compare one version against another. What the two formats store differently is compared by meaning. Settings that only one Designer version writes have a closed section of their own, grouped by setting; the ones with an unusual value are listed with the real changes.
+**FMOD versions.** It reads both versions LU used, 4.32 (1.10.64) and 4.36 (1.11), and older `.fev` files, and can compare one version against another. What the two formats store differently is compared by meaning. Settings that only one of the files has, on most of its objects, are taken for those that only one Designer version writes. They have a closed section of their own, grouped by setting; the ones with an unusual value are listed with the real changes.
 
 **Projects.** Changes that only matter inside Designer are in a closed section, which opens to show them all (`--all` prints them with `--text`): window positions, notes, timestamps, other platforms' settings, and the names of music segments and themes, which a `.fev` does not hold.
 

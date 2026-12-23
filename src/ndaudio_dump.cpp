@@ -32,6 +32,7 @@
 #include "fmod/fev/fev_reader.h"
 #include "netdevil/audio/ndaudio/ndaudio_reader.h"
 #include "netdevil/audio/ndaudio/ndaudio_writer.h"
+#include "write_file.h"
 
 namespace fs = std::filesystem;
 using namespace lu::assets;
@@ -161,14 +162,22 @@ json to_json(const NdMixerFile& f) {
     return j;
 }
 
+// JSON numbers convert without a word: 2.7 to 2, -1 to 4294967295.
+uint32_t whole_number(const json& o, const char* name) {
+    const json& v = o.at(name);
+    if (!v.is_number_unsigned() || v.get<uint64_t>() > UINT32_MAX)
+        throw std::runtime_error(std::string("\"") + name + "\" must be a whole number from 0 to 4294967295, not " + v.dump());
+    return v.get<uint32_t>();
+}
+
 NdMixerFile mixer_from_json(const json& j) {
     NdMixerFile f;
-    f.version = j.value("version", 1u);
+    if (j.contains("version")) f.version = whole_number(j, "version");
     for (const auto& o : j.at("programs")) {
         NdMixerProgram p;
         p.name = get(o, "name");
-        p.id = o.at("id");
-        p.priority = o.at("priority");
+        p.id = whole_number(o, "id");
+        p.priority = whole_number(o, "priority");
         p.fade_in = o.at("fade_in");
         p.fade_out = o.at("fade_out");
         p.duration = o.at("duration");
@@ -182,7 +191,7 @@ NdMixerFile mixer_from_json(const json& j) {
             e.type = effect_type(eo.at("type"));
             for (const auto& ko : eo.at("keyframes")) {
                 NdMixerKeyframe k;
-                k.program_id = ko.at("program");
+                k.program_id = whole_number(ko, "program");
                 for (const char* n : value_names(e.type)) k.values.push_back(ko.at(n));
                 e.keyframes.push_back(k);
             }
@@ -221,7 +230,7 @@ json to_json(const NdMetaEventsFile& f) {
 
 NdMetaEventsFile meta_from_json(const json& j) {
     NdMetaEventsFile f;
-    f.version = j.value("version", 1u);
+    if (j.contains("version")) f.version = whole_number(j, "version");
     for (const auto& o : j.at("meta_events")) f.meta_events.push_back(get(o, "name"));
     for (const auto& o : j.at("sets")) {
         NdMetaEventSet s;
@@ -365,8 +374,7 @@ int main(int argc, char** argv) {
                 if (fmt == "NDAudioMixer") out = ndmixer_write(mixer_from_json(j));
                 else if (fmt == "NDAudioMetaEvents") out = ndmetaevents_write(meta_from_json(j));
                 else throw std::runtime_error("JSON \"format\" must be NDAudioMixer or NDAudioMetaEvents");
-                std::ofstream(args[i + 2], std::ios::binary)
-                    .write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+                audio_tools::write_file(args[i + 2], out.data(), out.size());
                 std::fprintf(stderr, "wrote %s (%zu bytes)\n", args[i + 2].c_str(), out.size());
                 return 0;
             }

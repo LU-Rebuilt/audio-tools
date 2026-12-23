@@ -61,7 +61,7 @@ std::vector<uint8_t> read_file(const fs::path& p) {
 
 void write_file(const fs::path& p, std::span<const uint8_t> d) {
     fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+    audio_tools::write_file(p, d.data(), d.size());
 }
 
 std::string hex(std::span<const uint8_t> d) {
@@ -382,7 +382,8 @@ int main(int argc, char* argv[]) {
     std::error_code ec;
     fs::remove_all(out / "_tmp", ec);
     fs::create_directories(out);
-    std::ofstream(out / "manifest.json") << manifest.dump(1) << "\n";
+    const std::string text = manifest.dump(1) + "\n";
+    write_file(out / "manifest.json", std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
     printf("%d bank(s), %d sample(s): %d file(s) written, %d shared with an earlier bank, %d without a name, %d failed\n",
            st.banks, st.samples, st.written, st.shared, st.unnamed, st.failed);
     if (opt.verify)

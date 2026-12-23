@@ -48,13 +48,7 @@ void write_file(const fs::path& p, const std::vector<uint8_t>& d) {
 void write_text(const fs::path& p, const std::string& s) { std::ofstream(p) << s; }
 
 // A command-line argument quoted for the platform's shell.
-std::string quote(const std::string& s) {
-#ifdef _WIN32
-    return "\"" + s + "\"";
-#else
-    return audio_tools::shell_quote(s);
-#endif
-}
+std::string quote(const std::string& s) { return audio_tools::shell_quote(s); }
 
 // Run a tool with its output sent to `log`; returns its exit code.
 int run(const std::string& tool, const std::string& args, const fs::path& log) {
@@ -94,8 +88,12 @@ std::vector<uint8_t> wav(uint32_t rate, uint32_t frames) {
 // ---- audio_decode.h helpers ----
 
 TEST(AudioDecode, ShellQuote) {
+#ifdef _WIN32
+    EXPECT_EQ(audio_tools::shell_quote("it's a b"), "\"it's a b\"");
+#else
     EXPECT_EQ(audio_tools::shell_quote("a b"), "'a b'");
     EXPECT_EQ(audio_tools::shell_quote("it's"), "'it'\\''s'");
+#endif
 }
 
 TEST(AudioDecode, CodecFromExtension) {
@@ -237,6 +235,14 @@ TEST(NdaudioDump, ListingNamesPrograms) {
 
 TEST(NdaudioDump, RejectsBadInput) {
     auto dir = scratch("ndaudio_bad");
+    write_text(dir / "m.json", mixer_json().dump());
+    EXPECT_EQ(run(NDAUDIO_DUMP, "--build " + q(dir / "m.json") + " " + q(dir / "none" / "m.dat"), dir / "log"), 1);
+    for (const json& bad : {json(2.7), json(-1), json(4294967296)}) {
+        json b = mixer_json();
+        b["programs"][0]["priority"] = bad;
+        write_text(dir / "n.json", b.dump());
+        EXPECT_EQ(run(NDAUDIO_DUMP, "--build " + q(dir / "n.json") + " " + q(dir / "n.dat"), dir / "log"), 1) << bad;
+    }
     write_text(dir / "x.json", R"({"format": "Nope"})");
     EXPECT_EQ(run(NDAUDIO_DUMP, "--build " + q(dir / "x.json") + " " + q(dir / "x.dat"), dir / "log"), 1);
     json j = mixer_json();
@@ -251,21 +257,22 @@ TEST(NdaudioDump, RejectsBadInput) {
     EXPECT_EQ(run(NDAUDIO_DUMP, q(dir / "z.dat"), dir / "log"), 1);
 }
 
-// ---- fmod_extract on a bank built here ----
+// ---- fmod_extract and fsb_extract on a bank built here ----
 
-TEST(FmodExtract, RawVerifyRebuildsBank) {
-    auto dir = scratch("extract");
-    // A two-sample PCM16 mono bank, checksums as Designer 4.32 computes them.
+namespace {
+
+// A PCM16 mono bank of (name, frames), checksums as Designer 4.32 computes them.
+std::vector<uint8_t> pcm_bank(const std::vector<std::pair<std::string, uint32_t>>& samples,
+                              std::vector<std::vector<uint8_t>>& audio) {
     FsbFile fsb;
     fsb.magic = FSB4_MAGIC;
     fsb.version = 0x00040000;
     fsb.mode = 0x20;
-    std::vector<std::vector<uint8_t>> audio;
     std::vector<std::string> names;
-    for (int i = 0; i < 2; ++i) {
+    for (const auto& [name, frames] : samples) {
         FsbSampleHeader s;
-        s.name = "tone_" + std::to_string(i);
-        s.length_samples = 64 + 32 * i;
+        s.name = name;
+        s.length_samples = frames;
         s.compressed_size = s.length_samples * 2;
         s.loop_end = s.length_samples - 1;
         s.mode = 0x10 | 0x20 | 0x1;   // 16-bit, mono, loop off
@@ -277,19 +284,37 @@ TEST(FmodExtract, RawVerifyRebuildsBank) {
         s.max_distance = 10000.0f;
         fsb.samples.push_back(s);
         std::vector<uint8_t> pcm(s.compressed_size);
-        for (size_t k = 0; k < pcm.size(); ++k) pcm[k] = static_cast<uint8_t>(k * 7 + i);
+        for (size_t k = 0; k < pcm.size(); ++k) pcm[k] = static_cast<uint8_t>(k * 7 + audio.size());
         audio.push_back(pcm);
+        fsb.data_size += (s.compressed_size + 31) & ~31u;
         names.push_back(s.name + ".wav");
     }
-    fsb.num_samples = 2;
-    fsb.sample_header_size = 2 * 80;
-    fsb.data_size = static_cast<uint32_t>(audio[0].size() + audio[1].size());
+    fsb.num_samples = static_cast<uint32_t>(samples.size());
+    fsb.sample_header_size = fsb.num_samples * 80;
     fsb.data_offset = 48 + fsb.sample_header_size;
     fsb.bank_checksums = fsb_bank_checksum(names);
-    auto plain = fsb_write_samples(fsb, audio);
-    auto parsed = fsb_parse(plain);
+    auto parsed = fsb_parse(fsb_write_samples(fsb, audio));
     parsed.header_reserved = fsb_header_md5(parsed);
-    plain = fsb_write_samples(parsed, audio);
+    return fsb_write_samples(parsed, audio);
+}
+
+} // namespace
+
+TEST(FsbExtract, OddSizesAndRepeatedNames) {
+    auto dir = scratch("fsb_extract");
+    std::vector<std::vector<uint8_t>> audio;
+    write_file(dir / "b.fsb", fsb_encrypt(pcm_bank({{"a", 33}, {"b", 50}, {"A", 7}, {"b", 64}}, audio)));
+    ASSERT_EQ(run(FSB_EXTRACT, q(dir / "b.fsb") + " " + q(dir / "out"), dir / "log"), 0) << slurp(dir / "log");
+    EXPECT_EQ(read_file(dir / "out" / "a.pcm"), audio[0]);
+    EXPECT_EQ(read_file(dir / "out" / "b.pcm"), audio[1]);
+    EXPECT_EQ(read_file(dir / "out" / "A_2.pcm"), audio[2]);
+    EXPECT_EQ(read_file(dir / "out" / "b_3.pcm"), audio[3]);
+}
+
+TEST(FmodExtract, RawVerifyRebuildsBank) {
+    auto dir = scratch("extract");
+    std::vector<std::vector<uint8_t>> audio;
+    const auto plain = pcm_bank({{"tone_0", 64}, {"tone_1", 96}}, audio);
     fs::create_directories(dir / "in");
     write_file(dir / "in" / "Test_Bank.fsb", fsb_encrypt(plain));
 
@@ -370,6 +395,18 @@ TEST(RealClient, FdpExportWritesProject) {
         if (audio_tools::lower(e.path().extension().string()) == ".fdp") fdp = true;
     EXPECT_TRUE(fdp);
 }
+
+#ifndef _WIN32
+TEST(RealClient, FdpExportFailsWithoutFfmpeg) {
+    fs::path nd = client_ndaudio();
+    if (nd.empty()) GTEST_SKIP() << "LU_CLIENT_DIR not set";
+    fs::path fev = find_ci(find_ci(nd, "missions"), "missions.fev");
+    ASSERT_FALSE(fev.empty());
+    auto dir = scratch("real_fdp_no_ffmpeg");
+    EXPECT_EQ(run("/usr/bin/env", "PATH=/nonexistent " + quote(FDP_EXPORT) + " " + q(fev) + " " + q(dir / "out"), dir / "log"), 1);
+    EXPECT_NE(slurp(dir / "log").find("ffmpeg"), std::string::npos) << slurp(dir / "log");
+}
+#endif
 
 TEST(RealClient, DowngradeConvertsEveryFev) {
     fs::path src = env_dir("LU_DOWNGRADE_DIR");

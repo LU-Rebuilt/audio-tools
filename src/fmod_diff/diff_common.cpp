@@ -154,9 +154,11 @@ DiffResult diff_files(const fs::path& before, const fs::path& after) {
 
     if (a.bytes == b.bytes) r.summary = "The files are identical.";
     else if (r.changes.empty()) r.summary = "The files differ, but not in anything this tool reads.";
+    else if (real == 0 && std::any_of(r.changes.begin(), r.changes.end(), [](const auto& c) { return c.filled_in; }))
+        r.summary = "No changes besides settings that only one of the files has, on most of its objects.";
     else if (real == 0 && a.project) r.summary = "Nothing that Designer builds into the .fev has changed.";
     else r.summary = std::to_string(real) + (real == 1 ? " change" : " changes") +
-                     (rounding == real ? ", only rounding: it sounds the same."
+                     (real && rounding == real ? ", only rounding: it sounds the same."
                       : rounding       ? ", of which " + std::to_string(rounding) + " only rounding."
                                        : ".");
     if (!a.project && a.bytes != b.bytes) {
