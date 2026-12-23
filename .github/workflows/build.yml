@@ -11,7 +11,7 @@ on:
         type: string
         required: true
       test_arm64:
-        description: Also run the tests on an arm64 Mac (scarce, so not for every push to main)
+        description: Also run the tests on an arm64 Mac (scarce, so for releases only)
         type: boolean
         default: false
 

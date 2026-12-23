@@ -51,4 +51,3 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       artifact: audio-tools
-      test_arm64: true
