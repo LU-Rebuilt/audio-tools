@@ -27,7 +27,7 @@ fev_downgrade [--language N] [--allow-lossy] <in.fev> <out.fev>
 fev_downgrade [--language N] [--allow-lossy] --dir <in_dir> <out_dir>
 ```
 
-Settings version `0x00400000` cannot express (the newer Designers' play modes, 3D position randomization minimums, auto distance filtering) make the conversion fail unless `--allow-lossy` is given, in which case each dropped setting is printed. `--dir` converts a whole tree and copies files that are already `0x00400000`.
+Settings version `0x00400000` cannot express (the newer Designers' play modes, also those of music segments, 3D position randomization minimums, auto distance filtering) make the conversion fail unless `--allow-lossy` is given, in which case each dropped setting is printed. `--dir` converts a whole tree and copies files that are already `0x00400000`.
 
 ### fdp_export
 
@@ -48,7 +48,7 @@ fdp_export [--fsb-dir DIR] [--language N] [--allow-lossy] [--silent-audio] <in.f
 **`--silent-audio`** writes placeholders instead of decoding. They are near-silent, and each one has the length the FEV needs. Use it for build round-trip tests.
 
 **Inputs from other versions.**
-- Newer RIFF files (`0x00450000`) are downgraded first. `--language` and `--allow-lossy` work as for `fev_downgrade`.
+- Newer RIFF files (`0x00450000`) are downgraded first. Global play modes of music segments are kept, with a `note:` line: such a project needs Designer 4.35 or newer. 1.11's `Music_Global` has two. `--language` and `--allow-lossy` work as for `fev_downgrade`.
 - Older FEVs (`0x003a0000` and up) export as they are.
 - Each setting Designer 4.32 cannot build as the FEV has it is changed to the nearest buildable one and printed as `CHANGED:`.
 

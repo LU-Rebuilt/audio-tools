@@ -123,6 +123,7 @@ int main(int argc, char* argv[]) {
         }
         if (fev.is_riff) {
             FevDowngradeReport rep;
+            dopt.keep_global_segment_modes = true;  // Designer decides what it can build
             fev = fev_downgrade_to_v40(fev, dopt, &rep);
             for (const auto& l : rep.lossy) printf("  DROPPED: %s\n", l.c_str());
         }
@@ -187,6 +188,9 @@ int main(int argc, char* argv[]) {
         fs::create_directories(out_dir);
         FdpWriteReport wrep;
         std::string fdp = fdp_write(fev, opt, &wrep);
+        for (const auto& s : fdp_music_model(fev).segments)
+            if (s.play_mode > FevSamplePlaybackMode::SHUFFLED)
+                printf("  note: music segment %u has a global play mode: build the project with Designer 4.35 or newer\n", s.sgmd.segment_id);
         for (const auto& c : wrep.changed) printf("  CHANGED: %s\n", c.c_str());
         if (wrep.points_rounded_on_save)
             printf("  note: %zu effect curve point(s) have more digits than Designer keeps. Once the project is saved in "
