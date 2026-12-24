@@ -6,6 +6,8 @@ set -euo pipefail
 name=$1
 tools="fsb_extract fev_downgrade fdp_export fmod_extract fsb_splice ndaudio_dump fmod_diff"
 rm -rf dist && mkdir dist
+cp LICENSE THIRD_PARTY_NOTICES dist/
+echo "Source code: https://github.com/${GITHUB_REPOSITORY:-LU-Rebuilt/audio-tools}/tree/${GITHUB_SHA:-main}" > dist/SOURCE.txt
 
 case "$(uname -s)" in
 Linux)
