@@ -38,6 +38,10 @@ Darwin)
 *)  # Windows, in Git Bash
     for t in $tools fmod_diff_app; do cp "build/Release/$t.exe" dist/; done
     windeployqt --release --no-translations dist/fmod_diff_app.exe
+    # Microsoft's C++ runtime, which not every PC has
+    VS=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath)
+    CRT=$(ls -d "$(cygpath "$VS")"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -1)
+    cp "$CRT"/{msvcp140,vcruntime140,vcruntime140_1}.dll dist/
     PATH=/usr/bin:/c/Windows/System32 dist/fmod_diff_app.exe --check
     7z a "$name.zip" ./dist/*
     ;;
