@@ -181,6 +181,11 @@ void DiffWindow::compare() {
     fill();
 }
 
+void DiffWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && result_) fill();  // the colors of the rows depend on it
+}
+
 void DiffWindow::fill() {
     tree_->setUpdatesEnabled(false);
     tree_->clear();

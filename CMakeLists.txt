@@ -36,6 +36,11 @@ option(AUDIO_TOOLS_BUILD_APP "Build the FMOD Diff app (needs Qt 6)" ON)
 if(AUDIO_TOOLS_BUILD_APP)
     find_package(Qt6 QUIET COMPONENTS Widgets)
     if(Qt6_FOUND)
+        FetchContent_Declare(tool_common
+            GIT_REPOSITORY https://github.com/LU-Rebuilt/tool-common.git
+            GIT_TAG main
+        )
+        FetchContent_MakeAvailable(tool_common)
         qt_add_executable(fmod_diff_app WIN32 MACOSX_BUNDLE
             src/fmod_diff/main_app.cpp
             src/fmod_diff/diff_window.cpp src/fmod_diff/diff_window.h
@@ -47,7 +52,7 @@ if(AUDIO_TOOLS_BUILD_APP)
             MACOSX_BUNDLE_GUI_IDENTIFIER com.lu-rebuilt.fmod-diff
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
-        target_link_libraries(fmod_diff_app PRIVATE lu_assets Qt6::Widgets)
+        target_link_libraries(fmod_diff_app PRIVATE qt_common lu_assets Qt6::Widgets)
         qt_add_resources(fmod_diff_app icon PREFIX / BASE packaging FILES packaging/fmod-diff.png)
     else()
         message(STATUS "Qt 6 not found: not building the FMOD Diff app")
