@@ -110,6 +110,8 @@ A file several banks share is written once. Audio is decoded as for `fdp_export`
 
 ### FMOD Diff
 
+![FMOD Diff comparing the weapon sounds of two client versions](docs/images/fmod-diff.png)
+
 See what changed between two `.fev` files, or two FMOD Designer projects (`.fdp`).
 
 **The app** runs on Windows, macOS and Linux, and its download needs nothing else installed:
