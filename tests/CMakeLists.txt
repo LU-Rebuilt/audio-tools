@@ -11,3 +11,12 @@ target_compile_definitions(test_audio_tools PRIVATE
 )
 add_dependencies(test_audio_tools ndaudio_dump fsb_extract fmod_extract fev_downgrade fdp_export)
 gtest_discover_tests(test_audio_tools DISCOVERY_TIMEOUT 60)
+
+if(TARGET audio_editor_lib)
+    add_executable(test_audio_editor test_audio_editor.cpp)
+    target_link_libraries(test_audio_editor PRIVATE audio_editor_lib GTest::gtest)
+    target_compile_definitions(test_audio_editor PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    # Without a screen and without a sound device.
+    gtest_discover_tests(test_audio_editor DISCOVERY_TIMEOUT 60
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LU_AUDIO_OUTPUT=none")
+endif()

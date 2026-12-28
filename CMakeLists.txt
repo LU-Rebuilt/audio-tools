@@ -31,8 +31,8 @@ target_link_libraries(fsb_splice PRIVATE lu_assets)
 add_executable(fmod_diff src/fmod_diff/main_cli.cpp src/fmod_diff/diff_common.cpp)
 target_link_libraries(fmod_diff PRIVATE lu_assets)
 
-# The FMOD Diff app, when Qt 6 is there.
-option(AUDIO_TOOLS_BUILD_APP "Build the FMOD Diff app (needs Qt 6)" ON)
+# The programs with a window, FMOD Diff and the LU Audio Editor, when Qt 6 is there.
+option(AUDIO_TOOLS_BUILD_APP "Build the programs with a window (needs Qt 6)" ON)
 if(AUDIO_TOOLS_BUILD_APP)
     find_package(Qt6 QUIET COMPONENTS Widgets)
     if(Qt6_FOUND)
@@ -54,8 +54,35 @@ if(AUDIO_TOOLS_BUILD_APP)
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
         target_link_libraries(fmod_diff_app PRIVATE qt_common lu_assets Qt6::Widgets)
         qt_add_resources(fmod_diff_app icon PREFIX / BASE packaging FILES packaging/fmod-diff.png)
+
+        # Sound output, and reading .wav and .mp3. Only its header is used, so its own build is
+        # not added. stb, for .ogg, comes with lu-assets.
+        FetchContent_Declare(miniaudio
+            GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+            GIT_TAG 0.11.25
+            GIT_SHALLOW TRUE
+            SOURCE_SUBDIR not-its-own-build
+        )
+        FetchContent_MakeAvailable(miniaudio)
+        FetchContent_GetProperties(stb SOURCE_DIR stb_dir)
+        find_package(Threads REQUIRED)
+        # All but main(), for the program and its tests.
+        add_library(audio_editor_lib STATIC
+            src/audio_editor/document.cpp src/audio_editor/document.h
+            src/audio_editor/seq_document.cpp src/audio_editor/seq_document.h
+            src/audio_editor/seq_timing.cpp src/audio_editor/seq_timing.h
+            src/audio_editor/sound_library.cpp src/audio_editor/sound_library.h
+            src/audio_editor/sound_file.cpp src/audio_editor/sound_file.h
+            src/audio_editor/mixer.cpp src/audio_editor/mixer.h
+            src/audio_editor/player.cpp src/audio_editor/player.h
+            src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h)
+        set_target_properties(audio_editor_lib PROPERTIES AUTOMOC ON)
+        target_include_directories(audio_editor_lib PUBLIC src/audio_editor)
+        target_include_directories(audio_editor_lib SYSTEM PRIVATE ${miniaudio_SOURCE_DIR} ${stb_dir})
+        target_link_libraries(audio_editor_lib PUBLIC qt_common lu_widgets lu_assets Qt6::Widgets
+            PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     else()
-        message(STATUS "Qt 6 not found: not building the FMOD Diff app")
+        message(STATUS "Qt 6 not found: not building FMOD Diff and the LU Audio Editor")
     endif()
 endif()
 
