@@ -137,6 +137,8 @@ fmod_diff [--text | --html FILE] [--all] <before> <after>
 
 ### LU Audio Editor
 
+![The LU Audio Editor playing a sound sequence at a distance](docs/images/audio-editor.png)
+
 Open, play, edit and save sound sequences (`.seq`). They come from an early client, from before the game moved to FMOD: each is a small file that says which sound plays, how loud, how fast, whether it loops, and from how far it is heard. FMOD projects (`.fev`, `.fsb`) are planned for this program, but it cannot open them yet.
 
 | You can | How |

@@ -26,7 +26,7 @@ bool hasSequences(const QString& folder) { return !QDir(folder).entryList({"*.se
 MainWindow::MainWindow() {
     setWindowTitle("LU Audio Editor");
     setAcceptDrops(true);
-    resize(1100, 760);
+    resize(1200, 840);
 
     tabs_ = new QTabWidget;
     tabs_->setTabsClosable(true);
@@ -220,7 +220,7 @@ void MainWindow::openFolder(const QString& chosen) {
     dock_->setWindowTitle(QDir(folder).dirName());
     if (dock_->isHidden()) {
         dock_->show();
-        resizeDocks({dock_}, {480}, Qt::Horizontal);
+        resizeDocks({dock_}, {520}, Qt::Horizontal);
     }
     if (view()) list_->select(view()->document().path());
 }

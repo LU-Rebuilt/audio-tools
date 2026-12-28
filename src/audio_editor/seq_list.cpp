@@ -12,6 +12,8 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace audio_editor {
 
 namespace {
@@ -64,8 +66,8 @@ void SeqList::setFolder(const QString& folder) {
     search_->clear();
     refresh();
     for (int c = File; c <= Loop; ++c) tree_->resizeColumnToContents(c);
-    tree_->setColumnWidth(File, std::min(tree_->columnWidth(File), 220));
-    tree_->setColumnWidth(Sound, std::min(tree_->columnWidth(Sound), 220));
+    tree_->setColumnWidth(File, std::min(tree_->columnWidth(File), 165));
+    tree_->setColumnWidth(Sound, std::min(tree_->columnWidth(Sound), 150));
 }
 
 void SeqList::refresh() {
@@ -107,7 +109,7 @@ void SeqList::markMissing() {
         const QString sound = item->data(Sound, kSound).toString();
         const bool missing = !sound.isEmpty() && library_.file(sound).isEmpty();
         item->setData(Sound, kMissing, missing);
-        item->setText(Sound, sound.isEmpty() ? "(none)" : missing ? sound + " (missing)" : sound);
+        item->setText(Sound, sound.isEmpty() ? "(none)" : missing ? "Missing: " + sound : sound);
         item->setToolTip(Sound, missing ? "No sound of this name in the sound folder" : QString());
         QFont font = tree_->font();
         font.setItalic(missing);

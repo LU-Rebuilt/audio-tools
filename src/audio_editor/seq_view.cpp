@@ -338,8 +338,8 @@ void SeqView::updateDistance() {
     const auto& f = doc_.file();
     const bool on = atDistance_->isChecked();
     distance_->setEnabled(on);
-    const double far = std::clamp(std::max(double(f.inner_cone), double(f.outer_cone)) * 1.1, 1.0, 1e6);
-    const double d = distance_->value() / 1000.0 * far;
+    const double farthest = std::clamp(std::max(double(f.inner_cone), double(f.outer_cone)) * 1.1, 1.0, 1e6);
+    const double d = distance_->value() / 1000.0 * farthest;
     distanceText_->setText(on ? QString("%1 units: %2 % volume").arg(d, 0, 'f', 1).arg(distanceVolume(f, d) * 100, 0, 'f', 0)
                               : QString());
     if (mine_) services_.player.mixer().setDistance(on ? std::optional<double>(d) : std::nullopt);

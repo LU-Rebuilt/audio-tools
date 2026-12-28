@@ -427,7 +427,7 @@ TEST_F(Window, ListsAFolder) {
     ASSERT_EQ(w->list()->tree()->topLevelItemCount(), 3);
     EXPECT_EQ(row(0)->text(SeqList::Sound), "Tone");
     EXPECT_EQ(row(0)->text(SeqList::Length), "0.50 s");
-    EXPECT_EQ(row(1)->text(SeqList::Sound), "Gone (missing)");
+    EXPECT_EQ(row(1)->text(SeqList::Sound), "Missing: Gone");
     EXPECT_TRUE(row(2)->isDisabled());
     w->list()->findChild<QCheckBox*>("Missing sounds only")->setChecked(true);
     EXPECT_TRUE(row(0)->isHidden());
