@@ -83,6 +83,8 @@ if(AUDIO_TOOLS_BUILD_APP)
             src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h
             src/audio_editor/document_view.cpp src/audio_editor/document_view.h
             src/audio_editor/seq_view.cpp src/audio_editor/seq_view.h
+            src/audio_editor/fmod_properties.cpp src/audio_editor/fmod_properties.h
+            src/audio_editor/fmod_view.cpp src/audio_editor/fmod_view.h
             src/audio_editor/seq_list.cpp src/audio_editor/seq_list.h
             src/audio_editor/main_window.cpp src/audio_editor/main_window.h)
         set_target_properties(audio_editor_lib PROPERTIES AUTOMOC ON)

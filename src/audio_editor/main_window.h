@@ -67,7 +67,7 @@ private:
     QDockWidget* dock_ = nullptr;
     QWidget* shown_ = nullptr;
     bool soundsByHand_ = false;
-    QList<QAction*> needDocument_;
+    QList<QAction*> needDocument_, needEdit_;
     QAction* undo_ = nullptr;
     QAction* redo_ = nullptr;
     QAction* autoSounds_ = nullptr;

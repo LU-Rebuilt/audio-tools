@@ -1,6 +1,6 @@
 # audio-tools
 
-LEGO Universe audio tools. Extract and convert FMOD's FEV event files and FSB sound banks, compare them, and edit the sound sequences from before FMOD.
+LEGO Universe audio tools. Extract and convert FMOD's FEV event files and FSB sound banks, compare them, browse and play them, and edit the sound sequences from before FMOD.
 
 > **Note:** This project was developed with significant AI assistance (Claude by Anthropic). All code has been reviewed and validated by the project maintainer, but AI-generated code may contain subtle issues. Contributions and reviews are welcome.
 
@@ -139,7 +139,7 @@ fmod_diff [--text | --html FILE] [--all] <before> <after>
 
 ![The LU Audio Editor playing a sound sequence at a distance](docs/images/audio-editor.png)
 
-Open, play, edit and save sound sequences (`.seq`). They come from an early client, from before the game moved to FMOD: each is a small file that says which sound plays, how loud, how fast, whether it loops, and from how far it is heard. FMOD projects (`.fev`, `.fsb`) are planned for this program, but it cannot open them yet.
+Open, play, edit and save sound sequences (`.seq`). They come from an early client, from before the game moved to FMOD: each is a small file that says which sound plays, how loud, how fast, whether it loops, and from how far it is heard. The program also browses and plays FMOD projects (`.fev` with its `.fsb` banks), see [below](#fmod-projects). It cannot change those yet.
 
 | You can | How |
 |---|---|
@@ -168,6 +168,37 @@ Open, play, edit and save sound sequences (`.seq`). They come from an early clie
 - The stored length does not stop a sound. For many stereo sounds the shipped files have twice the real length.
 
 The format is documented in lu-assets `src/netdevil/audio/seq/README.md`.
+
+#### FMOD projects
+
+![The LU Audio Editor playing an event of an FMOD project](docs/images/audio-editor-fmod.png)
+
+Open a `.fev`, or a folder of them: `res/audio`, or the client's own folder. The banks have to be beside the `.fev`, as in the client. Encrypted banks open as they are.
+
+| You can | How |
+|---|---|
+| Browse | Event groups and events, sound definitions, categories, banks with their samples, reverbs, and the cues, themes, segments and links of interactive music |
+| Search | By name, over the whole project |
+| Read every setting | With FMOD Designer's names and units. Numbers that Designer does not show are under "As stored in the file" |
+| Play an event | Play (F5), a slider for the distance and one for each parameter. Key off lets go of a sustain point |
+| Play a sound | Any sample of a bank, sound definition or music segment |
+
+A project opens read only: nothing in it can be changed or saved. The banks' MPEG and PCM samples, all that LU's banks hold, are decoded by the program itself.
+
+**What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves; the volume over the distance.
+
+**What it does not.** One event plays at a time, so limits on how many may play at once have no effect. Anything else that is missing or simplified is listed for each event, under "Not played", "Approximated" and "Position in the world". The main ones:
+- Effects such as filters, echo and reverb; pan, speaker levels and spawn intensity.
+- Sounds that the game supplies itself, and oscillators.
+- Interactive music plays one segment at a time, without links, transitions and themes.
+- Where the file does not say how FMOD's player does something, the program makes its own choice, for example for the exact form of some curves and how chance is spread. "Approximated" names it.
+
+**Position in the world.** A 3D event comes from the middle, and only its volume follows the distance. What else its place would do has a list of its own, with only what the event's settings can make audible:
+- Direction, and how much of it is heard (3D Pan Level), the sound cone and scattered positions.
+- Doppler, which needs the event or the listener to move. Only the game does that.
+- Occlusion. Most of LU's 3D events muffle themselves with a curve over the distance. The game can add more while it runs, to any 3D event; a file does not say when.
+
+Some events are silent up close, because their first sound starts further away. The window says from which distance.
 
 ### ndaudio_dump
 
@@ -204,10 +235,11 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 
 `tests/designer/resave_check.py` checks a project the way people use it: it opens, saves, builds and saves it in Designer's own window, then builds it again and compares the `.fev` with the game's. Run it after any change to `fdp_export`, at least on `Music/Music_Global`. It needs Linux, Wine and FMOD Designer, so GitHub does not run it.
 
-`ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. It also tests the LU Audio Editor, without a screen or a sound device. Three environment variables add runs on real data, skipped when unset:
+`ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. It also tests the LU Audio Editor, without a screen or a sound device. Four environment variables add runs on real data, skipped when unset:
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
 - `LU_DOWNGRADE_DIR=<folder of Designer 4.36+ FEVs>`: `fev_downgrade --dir` converts every file.
 - `LU_SEQ_DIR=<a client's res/audio/scripts>`: every `.seq` saves byte for byte and plays.
+- `LU_FMOD_DIR=<a client's res/audio>`: every sample of every `.fsb` decodes, every `.fev` writes back byte for byte, and every event plays, without a device. An event that stays silent must have a reason in its data. This takes minutes: `LU_FMOD_PART=2/3` runs the second of three parts, so that they can run side by side, and `LU_FMOD_LOG=<file>` gets a line about each event.
 
 `LU_AUDIO_OUTPUT=none` lets the LU Audio Editor run in silence, on a machine without a sound device.
 

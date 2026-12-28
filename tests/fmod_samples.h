@@ -97,7 +97,7 @@ inline FevEvent event(const char* name, FevEventType type = FevEventType::COMPLE
     e.threed_max_distance = 100;
     e.threed_cone_inside_angle = e.threed_cone_outside_angle = 360;
     e.threed_cone_outside_volume = 1;
-    e.speaker_l = e.speaker_r = e.speaker_c = e.speaker_lfe = e.speaker_lr = e.speaker_rr = e.speaker_ls = e.speaker_rs = 1;
+    e.speaker_l = e.speaker_r = 1;
     setWord(e.threed_flags.raw, 0x00180008);
     e.threed_flags.mode_2d = true;
     setWord(e.event_flags.raw, 0x00080000);

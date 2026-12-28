@@ -1,5 +1,5 @@
 #pragma once
-// The .seq files of a folder, with a search.
+// The .seq files of a folder, or the .fev files of a folder and all below it, with a search.
 
 #include "sound_library.h"
 
@@ -20,8 +20,11 @@ public:
 
     explicit SeqList(const SoundLibrary& library);
 
+    // Shows its .seq files, or if it has none, its .fev files.
     void setFolder(const QString& folder);
     QString folder() const { return folder_; }
+    static bool hasSequences(const QString& folder);
+    static QStringList projectsBelow(const QString& folder);
     void refresh();                         // reads the folder again
     void markMissing();                     // the library changed
     void select(const QString& path);       // without opening it
@@ -34,11 +37,13 @@ signals:
     void duplicateRequested(const QString& path);
 
 private:
+    void refreshProjects();
     void filter();
     void menu(const QPoint& at);
 
     const SoundLibrary& library_;
     QString folder_;
+    bool projects_ = false;
     QLineEdit* search_;
     QCheckBox* onlyMissing_;
     QTreeWidget* tree_;

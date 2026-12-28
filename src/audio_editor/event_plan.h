@@ -8,6 +8,7 @@
 
 #include "fsb_banks.h"
 
+#include "fmod/fdp/fdp_music.h"
 #include "fmod/fev/fev_types.h"
 
 #include <QStringList>
@@ -75,7 +76,11 @@ struct EventPlan {
     double farthest = 0;                     // for a slider; 0: distance changes nothing
     std::vector<EventParameter> parameters;
     std::vector<EventLayer> layers;
+    double nearest = 0;                      // no sound of it is nearer than this
     QStringList notPlayed, approximated;
+    // What its place in the world does besides the volume over the distance. None of it is heard,
+    // and only what the settings make audible is here.
+    QStringList position;
     QStringList problems;                    // missing banks and samples
     int sounds = 0;                          // that could be read
 };
@@ -83,6 +88,17 @@ struct EventPlan {
 // A single sound, once or in a loop.
 std::shared_ptr<const EventPlan> planSample(std::shared_ptr<const BankSound> sound, bool loop);
 
-std::shared_ptr<const EventPlan> planEvent(FmodDocument& document, const lu::assets::FevEvent& event);
+// `Look` only checks that the banks are there: quick, for showing the notes. It plays nothing.
+enum class Sounds { Look, Decode };
+std::shared_ptr<const EventPlan> planEvent(FmodDocument& document, const lu::assets::FevEvent& event, Sounds sounds = Sounds::Decode);
+
+// One go of a sound definition, as if an event without settings of its own played it.
+std::shared_ptr<const EventPlan> planDefinition(FmodDocument& document, uint16_t index, Sounds sounds = Sounds::Decode);
+
+// One file of a music segment, picked by its play mode.
+std::shared_ptr<const EventPlan> planSegment(FmodDocument& document, const lu::assets::FdpMusicSegment& segment, Sounds sounds = Sounds::Decode);
+
+// The setting that an effect's curve drives, by its flags; empty for a plugin effect.
+QString effectTarget(uint32_t flags);
 
 } // namespace audio_editor

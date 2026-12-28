@@ -19,10 +19,6 @@
 
 namespace audio_editor {
 
-namespace {
-bool hasSequences(const QString& folder) { return !QDir(folder).entryList({"*.seq"}, QDir::Files).isEmpty(); }
-}
-
 MainWindow::MainWindow() {
     setWindowTitle("LU Audio Editor");
     setAcceptDrops(true);
@@ -33,7 +29,7 @@ MainWindow::MainWindow() {
     tabs_->setDocumentMode(true);
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
     connect(tabs_, &QTabWidget::currentChanged, this, &MainWindow::tabChanged);
-    auto* hello = new QLabel("Open a sound sequence (.seq) or a folder of them, or drop it here.");
+    auto* hello = new QLabel("Open a sound sequence (.seq), an FMOD project (.fev) or a folder of them, or drop it here.");
     hello->setAlignment(Qt::AlignCenter);
     hello->setWordWrap(true);
     pages_ = new QStackedWidget;
@@ -108,13 +104,13 @@ void MainWindow::buildMenus() {
         for (const QString& p : paths) openFile(p, paths.size() > 1);
     });
     file->addAction("Open &folder…", QKeySequence("Ctrl+Shift+O"), this, [this] {
-        const QString p = QFileDialog::getExistingDirectory(this, "Open a folder of sound sequences", QSettings().value("folder").toString());
+        const QString p = QFileDialog::getExistingDirectory(this, "Open a folder of sound sequences or FMOD projects", QSettings().value("folder").toString());
         if (!p.isEmpty()) openFolder(p);
     });
     file->addSeparator();
-    needDocument_ << file->addAction("&Duplicate", QKeySequence("Ctrl+D"), this, &MainWindow::duplicate);
-    needDocument_ << file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
-    needDocument_ << file->addAction("Save &as…", QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
+    needEdit_ << file->addAction("&Duplicate", QKeySequence("Ctrl+D"), this, &MainWindow::duplicate);
+    needEdit_ << file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
+    needEdit_ << file->addAction("Save &as…", QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
     needDocument_ << file->addAction("&Close", QKeySequence::Close, this, [this] { closeTab(tabs_->currentIndex()); });
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
@@ -154,7 +150,7 @@ void MainWindow::buildMenus() {
     menuBar()->addMenu("&Help")->addAction("&About", this, [this] {
         QMessageBox::about(this, "About LU Audio Editor",
                            "<b>LU Audio Editor " + QApplication::applicationVersion() + "</b><p>Opens, plays and edits the sound "
-                           "sequences (.seq) that LEGO Universe used before FMOD.</p><p>Copyright © 2026 the LU-Rebuilt "
+                           "sequences (.seq) that LEGO Universe used before FMOD, and shows and plays its FMOD projects (.fev).</p><p>Copyright © 2026 the LU-Rebuilt "
                            "contributors. Free software under the GNU Affero General Public License, version 3.</p>"
                            "<p><a href=\"https://github.com/LU-Rebuilt/audio-tools\">github.com/LU-Rebuilt/audio-tools</a></p>");
     });
@@ -201,16 +197,15 @@ void MainWindow::openFile(const QString& path, bool newTab) {
 }
 
 void MainWindow::openFolder(const QString& chosen) {
-    QString folder = chosen;
-    // The client's folder, or one on the way down to the sequences, will do as well.
-    if (!hasSequences(folder))
-        for (const char* below : {"scripts", "audio/scripts", "res/audio/scripts", "client/res/audio/scripts"})
-            if (hasSequences(chosen + "/" + below)) {
-                folder = chosen + "/" + below;
-                break;
-            }
-    if (!hasSequences(folder)) {
-        showError("There are no .seq files in this folder.");
+    QString folder;
+    // The client's folder, or one on the way down to the files, will do as well.
+    for (const char* below : {".", "scripts", "audio/scripts", "res/audio/scripts", "client/res/audio/scripts"})
+        if (folder.isEmpty() && SeqList::hasSequences(chosen + "/" + below)) folder = chosen + "/" + below;
+    for (const char* below : {"client/res/audio", "res/audio", "audio", "."})
+        if (folder.isEmpty() && QDir(chosen + "/" + below).exists() && !SeqList::projectsBelow(chosen + "/" + below).isEmpty())
+            folder = chosen + "/" + below;
+    if (folder.isEmpty()) {
+        showError("There are no .seq or .fev files in this folder.");
         return;
     }
     folder = QDir(folder).absolutePath();
@@ -232,7 +227,7 @@ void MainWindow::newSequence() {
 
 void MainWindow::duplicate() {
     finishTyping();
-    if (view()) add(view()->document().duplicate(), true);
+    if (view() && view()->document().canEdit()) add(view()->document().duplicate(), true);
 }
 
 void MainWindow::add(std::unique_ptr<Document> document, bool newTab) {
@@ -278,6 +273,7 @@ void MainWindow::updateTitles() {
     }
     auto* v = view();
     for (QAction* a : needDocument_) a->setEnabled(v != nullptr);
+    for (QAction* a : needEdit_) a->setEnabled(v && v->document().canEdit());
     auto* stack = v ? &v->document().undoStack() : nullptr;
     undo_->setEnabled(stack && stack->canUndo());
     redo_->setEnabled(stack && stack->canRedo());
@@ -301,7 +297,8 @@ void MainWindow::setSoundFolder(const QString& folder, bool byHand) {
     autoSounds_->setChecked(!byHand);
     if (byHand) QSettings().setValue("soundFolder", folder);
     services_.library.setRoot(folder, byHand);
-    statusBar()->showMessage(QString("%1 sounds in %2").arg(services_.library.count()).arg(QDir(folder).dirName()), 8000);
+    // FMOD projects have their sounds in banks: no message that there are none here.
+    if (byHand || services_.library.count()) statusBar()->showMessage(QString("%1 sounds in %2").arg(services_.library.count()).arg(QDir(folder).dirName()), 8000);
     list_->markMissing();
     for (int i = 0; i < tabs_->count(); ++i) viewAt(i)->soundsChanged();
 }
@@ -323,14 +320,14 @@ bool MainWindow::writeTo(Document& document, const QString& path) {
 
 bool MainWindow::save() {
     finishTyping();
-    if (!view()) return false;
+    if (!view() || !view()->document().canEdit()) return false;
     auto& d = view()->document();
     return d.path().isEmpty() ? saveAs() : writeTo(d, d.path());
 }
 
 bool MainWindow::saveAs() {
     finishTyping();
-    if (!view()) return false;
+    if (!view() || !view()->document().canEdit()) return false;
     const QString path = askPath(view()->document());
     if (path.isEmpty()) return false;
     if (const int i = tabOf(path); i >= 0 && i != tabs_->currentIndex()) {

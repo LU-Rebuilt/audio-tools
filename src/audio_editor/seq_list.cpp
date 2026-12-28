@@ -4,6 +4,7 @@
 
 #include <QCheckBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -56,18 +57,41 @@ SeqList::SeqList(const SoundLibrary& library) : library_(library) {
         if (item && !item->isDisabled()) emit chosen(item->data(File, kPath).toString());
     });
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-        if (!item->isDisabled()) emit playRequested(item->data(File, kPath).toString());
+        if (!item->isDisabled() && !projects_) emit playRequested(item->data(File, kPath).toString());
     });
     connect(tree_, &QWidget::customContextMenuRequested, this, &SeqList::menu);
 }
 
 void SeqList::setFolder(const QString& folder) {
     folder_ = folder;
+    projects_ = !hasSequences(folder);
+    onlyMissing_->setChecked(false);
+    onlyMissing_->setHidden(projects_);
+    for (int c = Sound; c <= Loop; ++c) tree_->setColumnHidden(c, projects_);
     search_->clear();
     refresh();
     for (int c = File; c <= Loop; ++c) tree_->resizeColumnToContents(c);
-    tree_->setColumnWidth(File, std::min(tree_->columnWidth(File), 165));
+    tree_->setColumnWidth(File, std::min(tree_->columnWidth(File), projects_ ? 400 : 165));
     tree_->setColumnWidth(Sound, std::min(tree_->columnWidth(Sound), 150));
+}
+
+bool SeqList::hasSequences(const QString& folder) { return !QDir(folder).entryList({"*.seq"}, QDir::Files).isEmpty(); }
+
+QStringList SeqList::projectsBelow(const QString& folder) {
+    QStringList found;
+    QDirIterator it(folder, {"*.fev"}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) found << it.next();
+    return found;
+}
+
+void SeqList::refreshProjects() {
+    for (const QString& path : projectsBelow(folder_)) {
+        auto* item = new Item;
+        item->setText(File, QDir(folder_).relativeFilePath(path));
+        item->setToolTip(File, item->text(File));
+        item->setData(File, kPath, QFileInfo(path).absoluteFilePath());
+        tree_->addTopLevelItem(item);
+    }
 }
 
 void SeqList::refresh() {
@@ -75,6 +99,7 @@ void SeqList::refresh() {
     const QSignalBlocker block(tree_);
     tree_->setSortingEnabled(false);
     tree_->clear();
+    if (projects_) refreshProjects();
     for (const QFileInfo& info : QDir(folder_).entryInfoList({"*.seq"}, QDir::Files)) {
         auto* item = new Item;
         item->setText(File, info.fileName());
@@ -105,7 +130,7 @@ void SeqList::refresh() {
 void SeqList::markMissing() {
     for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
         auto* item = tree_->topLevelItem(i);
-        if (item->isDisabled()) continue;
+        if (item->isDisabled() || projects_) continue;
         const QString sound = item->data(Sound, kSound).toString();
         const bool missing = !sound.isEmpty() && library_.file(sound).isEmpty();
         item->setData(Sound, kMissing, missing);
@@ -132,7 +157,8 @@ void SeqList::filter() {
         missing += isMissing;
         ++files;
     }
-    count_->setText(QString("%1 of %2 files, %3 with a missing sound").arg(shown).arg(files).arg(missing));
+    if (projects_) count_->setText(QString("%1 of %2 projects").arg(shown).arg(files));
+    else count_->setText(QString("%1 of %2 files, %3 with a missing sound").arg(shown).arg(files).arg(missing));
 }
 
 void SeqList::select(const QString& path) {
@@ -150,9 +176,9 @@ void SeqList::menu(const QPoint& at) {
     if (!item || item->isDisabled()) return;
     const QString path = item->data(File, kPath).toString();
     QMenu menu;
-    menu.addAction("Play", this, [&] { emit playRequested(path); });
+    if (!projects_) menu.addAction("Play", this, [&] { emit playRequested(path); });
     menu.addAction("Open in a new tab", this, [&] { emit newTab(path); });
-    menu.addAction("Duplicate", this, [&] { emit duplicateRequested(path); });
+    if (!projects_) menu.addAction("Duplicate", this, [&] { emit duplicateRequested(path); });
     menu.exec(tree_->viewport()->mapToGlobal(at));
 }
 
