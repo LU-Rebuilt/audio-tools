@@ -1,6 +1,6 @@
 # audio-tools
 
-LEGO Universe FMOD audio tools. Extract and convert FEV event files and FSB sound banks.
+LEGO Universe audio tools. Extract and convert FMOD's FEV event files and FSB sound banks, compare them, and edit the sound sequences from before FMOD.
 
 > **Note:** This project was developed with significant AI assistance (Claude by Anthropic). All code has been reviewed and validated by the project maintainer, but AI-generated code may contain subtle issues. Contributions and reviews are welcome.
 
@@ -135,6 +135,38 @@ fmod_diff [--text | --html FILE] [--all] <before> <after>
 
 **Length warning.** Designer makes a music segment as long as its longest file, rounded to the nearest beat. When it saves a project it notes each file's length to 6 digits, and later builds use that note. A file whose length is right at half a beat can therefore make its segment one beat longer after the project is saved, with nothing changed by hand. FMOD Diff names any such segment.
 
+### LU Audio Editor
+
+Open, play, edit and save sound sequences (`.seq`). They come from an early client, from before the game moved to FMOD: each is a small file that says which sound plays, how loud, how fast, whether it loops, and from how far it is heard. FMOD projects (`.fev`, `.fsb`) are planned for this program, but it cannot open them yet.
+
+| You can | How |
+|---|---|
+| Open one file, or a folder of them | File menu, or drop it on the window. A client's own folder works too; the program finds `res/audio/scripts` in it |
+| Search a folder | By file, sound, kind, length or loop. Files whose sound is missing are marked, and can be shown alone |
+| Change the sound | Type its name (the program suggests the ones there are) or choose the file. The length follows the sound |
+| Change the rest | Start time, frequency and volume with their random amounts, loop with its delays, inner and outer sound cone, kind, position, length |
+| Listen | Play (F5) and Stop, with frequency, volume, chance and loop as the file says, and at a distance you choose |
+| Make new files | New sequence, Duplicate, Save as |
+| Go back | Undo and redo for every change. The program asks before changes are lost |
+
+**The download** needs nothing else installed. As with FMOD Diff, open the macOS app the first time with a right click, then Open:
+- Windows: `audio_editor.exe`
+- macOS: `LU Audio Editor.app`
+- Linux: `LU_Audio_Editor.AppImage`
+
+**Sounds.** A sequence holds only the name of its sound, without folder or extension. The program looks in every folder below the `audio` folder that the sequence is in, for `.ogg`, `.wav` and `.mp3`. If there is no such folder, it looks beside the file. Sound > Sound folder… chooses another place. When several files have the name, an `.ogg` comes first, then the one in the fewest folders; the window names the others.
+
+**What is kept.** A file you did not edit saves byte for byte. The original editor also saved addresses and the state of the moment. The program does not show those, and keeps them as they are.
+
+**How it plays.** The files hold numbers, not how the game used them. The shipped lengths show that the start time is a wait before the sound. The rest is this program's choice, not taken from the game:
+- A random amount is up to that many percent more or less, new for every round of a loop.
+- A loop waits after the end of the sound: the restart time, plus anything up to the random time.
+- Between the inner and the outer cone the volume falls in a straight line.
+- The volume never goes above 100 %.
+- The stored length does not stop a sound. For many stereo sounds the shipped files have twice the real length.
+
+The format is documented in lu-assets `src/netdevil/audio/seq/README.md`.
+
 ### ndaudio_dump
 
 Read, check and rebuild the client's NDAudio tables, `NDAudioMixer.dat` and `NDAudioMetaEvents.dat`. These hold the mixer programs (mix snapshots such as Death, Silence or Reverb_Cave), each category's volume, filter and reverb under each program, and the meta event sets that map abstract sounds (Footstep, Pet_Approval) to FMOD events.
@@ -160,7 +192,7 @@ cmake -B build
 cmake --build build -j$(nproc)
 ```
 
-For local development:
+The programs with a window need Qt 6; without it only the command line tools are built. For local development:
 
 ```bash
 cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
@@ -170,9 +202,12 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 
 `tests/designer/resave_check.py` checks a project the way people use it: it opens, saves, builds and saves it in Designer's own window, then builds it again and compares the `.fev` with the game's. Run it after any change to `fdp_export`, at least on `Music/Music_Global`. It needs Linux, Wine and FMOD Designer, so GitHub does not run it.
 
-`ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. Two environment variables add runs on real data, skipped when unset:
+`ctest --test-dir build` runs the unit tests of the shared decoding helpers and end-to-end runs of `ndaudio_dump` and `fmod_extract` on files the tests build themselves. It also tests the LU Audio Editor, without a screen or a sound device. Three environment variables add runs on real data, skipped when unset:
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
 - `LU_DOWNGRADE_DIR=<folder of Designer 4.36+ FEVs>`: `fev_downgrade --dir` converts every file.
+- `LU_SEQ_DIR=<a client's res/audio/scripts>`: every `.seq` saves byte for byte and plays.
+
+`LU_AUDIO_OUTPUT=none` lets the LU Audio Editor run in silence, on a machine without a sound device.
 
 ## Acknowledgments
 

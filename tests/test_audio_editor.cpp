@@ -2,9 +2,12 @@
 // of real .seq files they also run on those.
 
 #include "document.h"
+#include "float_spin_box.h"
+#include "main_window.h"
 #include "mixer.h"
 #include "player.h"
 #include "seq_document.h"
+#include "seq_list.h"
 #include "seq_timing.h"
 #include "sound_file.h"
 #include "sound_library.h"
@@ -13,11 +16,19 @@
 #include "netdevil/audio/seq/seq_writer.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTreeWidget>
 
 #include <gtest/gtest.h>
 
@@ -376,6 +387,185 @@ TEST(Player, RunsWithoutADevice) {
     EXPECT_FALSE(p.poll().playing);
 }
 
+// The window, with its questions answered by the test.
+class Window : public testing::Test {
+protected:
+    void SetUp() override {
+        QSettings().clear();
+        audio = dir.filePath("res/audio");
+        put(audio + "/scripts/a.seq", bytesOf(sample()));
+        put(audio + "/scripts/b.seq", bytesOf(sample("Gone")));
+        put(audio + "/scripts/game.fev.seq", QByteArray(4, '\1'));
+        put(audio + "/Tone.ogg", readFile(TEST_DATA "/tone.ogg"));
+        put(audio + "/UI/Click.wav", wav(8000, 2000));
+        w = std::make_unique<MainWindow>();
+        w->askSave = [this](const QString&) { ++asked; return answer; };
+        w->askPath = [this](Document&) { return target; };
+        w->showError = [this](const QString& t) { errors << t; };
+        w->show();
+    }
+    template <class T> T* find(const char* name) { return w->view()->findChild<T*>(name); }
+    void type(const char* field, const QString& text) {
+        auto* box = find<lu_widgets::FloatSpinBox>(field);
+        auto* edit = box->findChild<QLineEdit*>();
+        edit->setText(text);
+        QMetaObject::invokeMethod(box, "editingFinished");
+    }
+    const SeqFile& file() { return static_cast<SeqDocument&>(w->view()->document()).file(); }
+    QTreeWidgetItem* row(int i) { return w->list()->tree()->topLevelItem(i); }
+
+    QTemporaryDir dir;
+    QString audio, target;
+    std::unique_ptr<MainWindow> w;
+    int asked = 0;
+    QMessageBox::StandardButton answer = QMessageBox::Cancel;
+    QStringList errors;
+};
+
+TEST_F(Window, ListsAFolder) {
+    w->open(dir.path());  // finds res/audio/scripts by itself
+    ASSERT_EQ(w->list()->tree()->topLevelItemCount(), 3);
+    EXPECT_EQ(row(0)->text(SeqList::Sound), "Tone");
+    EXPECT_EQ(row(0)->text(SeqList::Length), "0.50 s");
+    EXPECT_EQ(row(1)->text(SeqList::Sound), "Gone (missing)");
+    EXPECT_TRUE(row(2)->isDisabled());
+    w->list()->findChild<QCheckBox*>("Missing sounds only")->setChecked(true);
+    EXPECT_TRUE(row(0)->isHidden());
+    EXPECT_FALSE(row(1)->isHidden());
+    w->list()->findChild<QCheckBox*>("Missing sounds only")->setChecked(false);
+    w->list()->findChild<QLineEdit*>("Search")->setText("tone");
+    EXPECT_FALSE(row(0)->isHidden());
+    EXPECT_TRUE(row(1)->isHidden());
+}
+
+TEST_F(Window, ListReusesTheTabUntilSomethingChanged) {
+    w->open(dir.path());
+    w->list()->tree()->setCurrentItem(row(0));
+    w->list()->tree()->setCurrentItem(row(1));
+    EXPECT_EQ(w->tabs()->count(), 1);
+    EXPECT_EQ(w->view()->document().title(), "b.seq");
+    type("Volume base", "30");
+    w->list()->tree()->setCurrentItem(row(0));
+    EXPECT_EQ(w->tabs()->count(), 2);
+    w->list()->tree()->setCurrentItem(row(1));  // open already
+    EXPECT_EQ(w->tabs()->count(), 2);
+    EXPECT_FLOAT_EQ(file().sounds[0].volume, 30);
+    EXPECT_EQ(asked, 0);
+}
+
+TEST_F(Window, EditsUndoesAndSaves) {
+    w->open(audio + "/scripts/a.seq");
+    type("Frequency base", "85.5");
+    type("Outer sound cone", "250");
+    find<QCheckBox>("Looping sequence")->click();
+    EXPECT_FLOAT_EQ(file().sounds[0].frequency, 85.5f);
+    EXPECT_EQ(file().loop, 1u);
+    EXPECT_TRUE(w->isWindowModified());
+    w->view()->document().undoStack().undo();
+    EXPECT_FALSE(find<QCheckBox>("Looping sequence")->isChecked());
+    EXPECT_TRUE(w->save());
+    EXPECT_FALSE(w->isWindowModified());
+    SeqFile expected = sample();
+    expected.sounds[0].frequency = 85.5f;
+    expected.outer_cone = 250;
+    EXPECT_EQ(readFile(audio + "/scripts/a.seq"), bytesOf(expected));
+}
+
+TEST_F(Window, SavingTakesTheNumberStillBeingTyped) {
+    w->open(audio + "/scripts/a.seq");
+    auto* box = find<lu_widgets::FloatSpinBox>("Inner sound cone");
+    w->activateWindow();
+    box->setFocus();
+    QApplication::processEvents();
+    ASSERT_EQ(QApplication::focusWidget(), box);
+    box->findChild<QLineEdit*>()->setText("33");
+    EXPECT_TRUE(w->save());
+    EXPECT_FLOAT_EQ(file().inner_cone, 33);
+    EXPECT_FALSE(w->isWindowModified());
+}
+
+TEST_F(Window, ShowsAndChangesTheSound) {
+    w->open(audio + "/scripts/b.seq");
+    EXPECT_TRUE(find<QLabel>("Sound info")->text().contains("Missing"));
+    EXPECT_FALSE(find<QPushButton>("Play")->isEnabled());
+    find<QLineEdit>("Sound")->setText("Click");
+    QMetaObject::invokeMethod(find<QLineEdit>("Sound"), "editingFinished");
+    EXPECT_EQ(file().sounds[0].name(), "Click");
+    EXPECT_FLOAT_EQ(file().length, 0.25f);
+    EXPECT_TRUE(find<QLabel>("Sound info")->text().contains("UI/Click.wav"));
+    EXPECT_TRUE(find<QPushButton>("Play")->isEnabled());
+    type("Start time", "0.5");
+    EXPECT_FLOAT_EQ(file().length, 0.75f);
+    type("Length", "3");
+    type("Start time", "1");
+    EXPECT_FLOAT_EQ(file().length, 3);  // set by hand: stays
+    find<QPushButton>("From the sound")->click();
+    EXPECT_FLOAT_EQ(file().length, 1.25f);
+}
+
+TEST_F(Window, AsksBeforeChangesAreLost) {
+    w->open(audio + "/scripts/a.seq");
+    type("Volume base", "12");
+    EXPECT_FALSE(w->closeTab(0));
+    EXPECT_FALSE(w->close());
+    EXPECT_EQ(asked, 2);
+    answer = QMessageBox::Save;
+    EXPECT_TRUE(w->closeTab(0));
+    EXPECT_EQ(w->tabs()->count(), 0);
+    EXPECT_NE(readFile(audio + "/scripts/a.seq"), bytesOf(sample()));
+    w->open(audio + "/scripts/a.seq");
+    type("Volume base", "13");
+    answer = QMessageBox::Discard;
+    EXPECT_TRUE(w->close());
+    EXPECT_EQ(asked, 4);
+}
+
+TEST_F(Window, NewAndDuplicate) {
+    w->open(dir.path());
+    w->newSequence();
+    EXPECT_TRUE(w->closeTab(0));  // nothing in it to lose
+    EXPECT_EQ(asked, 0);
+    w->open(audio + "/scripts/a.seq");
+    w->duplicate();
+    EXPECT_FALSE(w->save());  // no name given
+    target = audio + "/scripts/a.seq";
+    EXPECT_FALSE(w->saveAs());  // the other tab has it
+    EXPECT_EQ(errors.size(), 1);
+    target = audio + "/scripts/c.seq";
+    EXPECT_TRUE(w->save());
+    EXPECT_EQ(readFile(target), bytesOf(sample()));
+    EXPECT_EQ(w->list()->tree()->topLevelItemCount(), 4);
+    EXPECT_EQ(w->tabs()->count(), 2);
+}
+
+TEST_F(Window, PlaysAndStops) {
+    w->open(audio + "/scripts/a.seq");
+    auto* play = find<QPushButton>("Play");
+    play->click();
+    EXPECT_EQ(play->text(), "Stop");
+    EXPECT_TRUE(w->services().player.poll().playing);
+    play->click();
+    EXPECT_EQ(play->text(), "Play");
+    EXPECT_FALSE(w->services().player.poll().playing);
+    play->click();
+    w->newSequence();  // another tab
+    EXPECT_FALSE(w->services().player.poll().playing);
+    w->tabs()->setCurrentIndex(0);
+    play->click();
+    for (int i = 0; i < 100 && play->text() == "Stop"; ++i) {
+        QThread::msleep(20);
+        QApplication::processEvents();
+    }
+    EXPECT_EQ(play->text(), "Play");  // to its end
+}
+
+TEST_F(Window, ErrorsAreShown) {
+    w->open(audio + "/scripts/game.fev.seq");
+    w->open(audio + "/UI");
+    EXPECT_EQ(errors.size(), 2);
+    EXPECT_EQ(w->tabs()->count(), 0);
+}
+
 TEST(RealFiles, SaveByteForByteAndPlay) {
     const QString dir = qEnvironmentVariable("LU_SEQ_DIR");
     if (dir.isEmpty()) GTEST_SKIP() << "LU_SEQ_DIR is not set";
@@ -435,5 +625,11 @@ int main(int argc, char** argv) {
     qputenv("LU_AUDIO_OUTPUT", "none");
     testing::InitGoogleTest(&argc, argv);
     QApplication app(argc, argv);
+    // Settings of its own, not the user's.
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    app.setOrganizationName("LU-Rebuilt tests");
+    app.setApplicationName("test_audio_editor");
     return RUN_ALL_TESTS();
 }

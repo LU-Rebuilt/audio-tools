@@ -14,6 +14,8 @@ namespace audio_editor {
 class Document : public QObject {
     Q_OBJECT
 public:
+    ~Document() override;
+
     // Opens a file by what its extension says. Throws std::exception with a message to show.
     static std::unique_ptr<Document> open(const QString& path);
     // For open dialogs: every kind of file open() takes.

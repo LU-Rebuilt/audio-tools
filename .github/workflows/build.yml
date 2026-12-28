@@ -199,7 +199,8 @@ jobs:
         shell: bash
         run: |
           for f in fsb_extract fev_downgrade fdp_export fmod_extract fsb_splice ndaudio_dump fmod_diff \
-                   fmod_diff_app.app/Contents/MacOS/fmod_diff_app; do
+                   fmod_diff_app.app/Contents/MacOS/fmod_diff_app \
+                   audio_editor.app/Contents/MacOS/audio_editor; do
             lipo "build/$f" -verify_arch x86_64 arm64
           done
           packaging/package.sh ${{ inputs.artifact }}-macos-arm64

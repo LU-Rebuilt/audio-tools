@@ -1,3 +1,6 @@
 #!/bin/sh
 # Start the program from its own folder: through a link, newer Qt does not find its plugins.
-exec "$(dirname "$(readlink -f "$0")")/usr/bin/fmod_diff_app" "$@"
+# Each AppImage holds one program; beside it is only Qt's configuration.
+for program in "$(dirname "$(readlink -f "$0")")"/usr/bin/*; do
+    [ -x "$program" ] && exec "$program" "$@"
+done

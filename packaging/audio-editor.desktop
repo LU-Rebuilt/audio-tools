@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LU Audio Editor
+Comment=Open, play and edit LEGO Universe sound sequences (.seq)
+Exec=audio_editor %F
+Icon=audio-editor
+Categories=AudioVideo;Audio;Development;

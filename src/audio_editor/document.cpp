@@ -22,6 +22,9 @@ Document::Document(const QString& path, const QString& newName) : path_(path), n
     connect(&undo_, &QUndoStack::cleanChanged, this, &Document::changed);
 }
 
+// The undo stack still reports changes while it is taken down, when nobody can use them.
+Document::~Document() { undo_.disconnect(this); }
+
 std::unique_ptr<Document> Document::open(const QString& path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix == "seq") return SeqDocument::open(path);

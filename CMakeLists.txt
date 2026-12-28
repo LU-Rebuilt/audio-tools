@@ -75,12 +75,26 @@ if(AUDIO_TOOLS_BUILD_APP)
             src/audio_editor/sound_file.cpp src/audio_editor/sound_file.h
             src/audio_editor/mixer.cpp src/audio_editor/mixer.h
             src/audio_editor/player.cpp src/audio_editor/player.h
-            src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h)
+            src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h
+            src/audio_editor/document_view.cpp src/audio_editor/document_view.h
+            src/audio_editor/seq_view.cpp src/audio_editor/seq_view.h
+            src/audio_editor/seq_list.cpp src/audio_editor/seq_list.h
+            src/audio_editor/main_window.cpp src/audio_editor/main_window.h)
         set_target_properties(audio_editor_lib PROPERTIES AUTOMOC ON)
         target_include_directories(audio_editor_lib PUBLIC src/audio_editor)
         target_include_directories(audio_editor_lib SYSTEM PRIVATE ${miniaudio_SOURCE_DIR} ${stb_dir})
         target_link_libraries(audio_editor_lib PUBLIC qt_common lu_widgets lu_assets Qt6::Widgets
             PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        qt_add_executable(audio_editor WIN32 MACOSX_BUNDLE src/audio_editor/main.cpp)
+        set_target_properties(audio_editor PROPERTIES
+            AUTORCC ON
+            MACOSX_BUNDLE_BUNDLE_NAME "LU Audio Editor"
+            MACOSX_BUNDLE_GUI_IDENTIFIER com.lu-rebuilt.audio-editor
+            MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+            MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+        target_compile_definitions(audio_editor PRIVATE AUDIO_TOOLS_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(audio_editor PRIVATE audio_editor_lib)
+        qt_add_resources(audio_editor audio_editor_icon PREFIX / BASE packaging FILES packaging/audio-editor.png)
     else()
         message(STATUS "Qt 6 not found: not building FMOD Diff and the LU Audio Editor")
     endif()
