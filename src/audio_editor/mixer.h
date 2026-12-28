@@ -1,6 +1,7 @@
 #pragma once
 // Plays one sequence into a buffer. No sound device, so it can be tested.
 
+#include "audio_source.h"
 #include "seq_timing.h"
 #include "sound_file.h"
 
@@ -9,7 +10,7 @@
 
 namespace audio_editor {
 
-class Mixer {
+class Mixer : public AudioSource {
 public:
     explicit Mixer(uint32_t rate) : rate_(rate) {}
 
@@ -28,7 +29,8 @@ public:
     void setVolume(double volume);
     State state() const;
 
-    void render(float* stereo, size_t frames);  // called by the device's thread
+    void render(float* stereo, size_t frames) override;
+    bool playing() const override { return state().playing; }
 
 private:
     void begin();

@@ -1,6 +1,7 @@
 #pragma once
 // Reading .ogg, .wav and .mp3 files into memory.
 
+#include <QByteArray>
 #include <QString>
 
 #include <cstdint>
@@ -18,6 +19,8 @@ struct Pcm {
 };
 
 std::shared_ptr<const Pcm> decodeSound(const QString& path);  // throws std::runtime_error
+// The same from memory; `name` is for the message.
+std::shared_ptr<Pcm> decodeSound(const QByteArray& data, const QString& name);
 std::optional<double> soundSeconds(const QString& path);      // nothing if it cannot be read
 
 } // namespace audio_editor

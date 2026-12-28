@@ -26,6 +26,9 @@ public:
     bool modified() const { return !undo_.isClean(); }
     QUndoStack& undoStack() { return undo_; }
 
+    // False: the program only shows this kind of file so far.
+    virtual bool canEdit() const { return true; }
+
     // The file as it would be saved; an unedited one is byte for byte what was read.
     virtual QByteArray bytes() const = 0;
     virtual QString saveFilter() const = 0;

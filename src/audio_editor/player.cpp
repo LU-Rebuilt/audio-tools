@@ -4,7 +4,9 @@
 
 #include <QByteArray>
 
+#include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 
@@ -15,12 +17,32 @@ constexpr uint32_t kRate = 48000;
 using Clock = std::chrono::steady_clock;
 }
 
+// What the device's thread plays: the mixer, or a source that was handed over.
+struct Player::Output {
+    Mixer& mixer;
+    std::mutex mutex;
+    std::shared_ptr<AudioSource> source;
+    double volume = 1;
+
+    void render(float* out, size_t frames) {
+        std::lock_guard lock(mutex);
+        if (!source) return mixer.render(out, frames);
+        source->render(out, frames);
+        for (size_t i = 0; i < frames * 2; ++i) out[i] = std::clamp(float(out[i] * volume), -1.0f, 1.0f);
+    }
+    // The old source goes outside the lock: it may hold much memory.
+    void set(std::shared_ptr<AudioSource> next) {
+        std::lock_guard lock(mutex);
+        source.swap(next);
+    }
+};
+
 struct Player::Device {
     ma_context context{};
     ma_device device{};
     Clock::time_point lastPlayed;
 
-    explicit Device(Mixer& mixer) {
+    explicit Device(Output& output) {
         const ma_backend none = ma_backend_null;
         const bool silent = qgetenv("LU_AUDIO_OUTPUT") == "none";
         ma_context_config cc = ma_context_config_init();
@@ -36,9 +58,9 @@ struct Player::Device {
         c.playback.format = ma_format_f32;
         c.playback.channels = 2;
         c.sampleRate = kRate;
-        c.pUserData = &mixer;
+        c.pUserData = &output;
         c.dataCallback = [](ma_device* d, void* out, const void*, ma_uint32 frames) {
-            static_cast<Mixer*>(d->pUserData)->render(static_cast<float*>(out), frames);
+            static_cast<Output*>(d->pUserData)->render(static_cast<float*>(out), frames);
         };
         if (ma_device_init(&context, &c, &device) != MA_SUCCESS) {
             ma_context_uninit(&context);
@@ -51,28 +73,59 @@ struct Player::Device {
     }
 };
 
-Player::Player() : mixer_(kRate) {}
+Player::Player() : mixer_(kRate), output_(new Output{mixer_, {}, {}}) {}
 Player::~Player() = default;
 
+uint32_t Player::rate() { return kRate; }
+
+void Player::setVolume(double volume) {
+    mixer_.setVolume(volume);
+    std::lock_guard lock(output_->mutex);
+    output_->volume = volume;
+}
+
 void Player::play(std::shared_ptr<const Pcm> sound, const lu::assets::SeqFile& file) {
-    if (!device_) device_ = std::make_unique<Device>(mixer_);
     auto engine = std::make_shared<std::mt19937>(std::random_device{}());
+    output_->set({});
     mixer_.play(std::move(sound), file, [engine] { return std::uniform_real_distribution<double>(0, 1)(*engine); });
-    device_->lastPlayed = Clock::now();
-    if (!ma_device_is_started(&device_->device) && ma_device_start(&device_->device) != MA_SUCCESS) {
-        mixer_.stop();
+    start();
+}
+
+void Player::play(std::shared_ptr<AudioSource> source) {
+    mixer_.stop();
+    output_->set(std::move(source));
+    start();
+}
+
+void Player::start() {
+    try {
+        if (!device_) device_ = std::make_unique<Device>(*output_);
+        device_->lastPlayed = Clock::now();
+        if (!ma_device_is_started(&device_->device) && ma_device_start(&device_->device) != MA_SUCCESS)
+            throw std::runtime_error("The sound output cannot be started.");
+    } catch (...) {
+        stop();
         device_.reset();
-        throw std::runtime_error("The sound output cannot be started.");
+        throw;
     }
 }
 
-void Player::stop() { mixer_.stop(); }
+void Player::stop() {
+    mixer_.stop();
+    output_->set({});
+}
 
 Mixer::State Player::poll() {
     const auto state = mixer_.state();
-    if (state.playing && device_) device_->lastPlayed = Clock::now();
+    if (!device_) return state;
+    bool playing = state.playing;
+    {
+        std::lock_guard lock(output_->mutex);
+        playing |= output_->source && output_->source->playing();
+    }
+    if (playing) device_->lastPlayed = Clock::now();
     // The device still plays its last buffers for a moment.
-    if (!state.playing && device_ && Clock::now() - device_->lastPlayed > std::chrono::seconds(2)) device_.reset();
+    else if (Clock::now() - device_->lastPlayed > std::chrono::seconds(2)) device_.reset();
     return state;
 }
 

@@ -1,5 +1,6 @@
 #include "document.h"
 
+#include "fmod_document.h"
 #include "seq_document.h"
 
 #include <QFile>
@@ -28,10 +29,11 @@ Document::~Document() { undo_.disconnect(this); }
 std::unique_ptr<Document> Document::open(const QString& path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix == "seq") return SeqDocument::open(path);
+    if (suffix == "fev") return FmodDocument::open(path);
     throw std::runtime_error((QFileInfo(path).fileName() + " is not a kind of file this program can open.").toStdString());
 }
 
-QString Document::openFilter() { return "Sound sequences (*.seq)"; }
+QString Document::openFilter() { return "Sound files (*.seq *.fev);;Sound sequences (*.seq);;FMOD projects (*.fev)"; }
 
 QString Document::title() const { return path_.isEmpty() ? newName_ : QFileInfo(path_).fileName(); }
 

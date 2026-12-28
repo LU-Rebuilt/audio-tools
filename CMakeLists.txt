@@ -75,6 +75,11 @@ if(AUDIO_TOOLS_BUILD_APP)
             src/audio_editor/sound_file.cpp src/audio_editor/sound_file.h
             src/audio_editor/mixer.cpp src/audio_editor/mixer.h
             src/audio_editor/player.cpp src/audio_editor/player.h
+            src/audio_editor/fsb_banks.cpp src/audio_editor/fsb_banks.h
+            src/audio_editor/fmod_document.cpp src/audio_editor/fmod_document.h
+            src/audio_editor/event_plan.cpp src/audio_editor/event_plan.h
+            src/audio_editor/event_playback.cpp src/audio_editor/event_playback.h
+            src/audio_editor/audio_source.h
             src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h
             src/audio_editor/document_view.cpp src/audio_editor/document_view.h
             src/audio_editor/seq_view.cpp src/audio_editor/seq_view.h

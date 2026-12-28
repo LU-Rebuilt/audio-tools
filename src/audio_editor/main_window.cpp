@@ -63,11 +63,11 @@ MainWindow::MainWindow() {
     volume->setRange(0, 100);
     volume->setMaximumWidth(140);
     connect(volume, &QSlider::valueChanged, this, [this](int v) {
-        services_.player.mixer().setVolume(v / 100.0);
+        services_.player.setVolume(v / 100.0);
         QSettings().setValue("volume", v);
     });
     volume->setValue(QSettings().value("volume", 80).toInt());
-    services_.player.mixer().setVolume(volume->value() / 100.0);
+    services_.player.setVolume(volume->value() / 100.0);
     statusBar()->addPermanentWidget(new QLabel("Volume of this program"));
     statusBar()->addPermanentWidget(volume);
 
