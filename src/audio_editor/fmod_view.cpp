@@ -575,7 +575,7 @@ void FmodView::show(QTreeWidgetItem* item) {
     }
     sampleButtons_->setVisible(plays == Plays::Sample && count <= 1);
     hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. A right-click shows what else can be done.");
-    if (here.kind == FmodPlace::Reverb) hint_->setText("A reverb definition is only heard when the game asks FMOD for it by its name. The project does not say where that is. " + (node ? hint_->text() : QString()));
+    if (here.kind == FmodPlace::Reverb) hint_->setText("A reverb definition is only heard when the game asks FMOD for it by its name. The 1.10.64 client never does. " + (node ? hint_->text() : QString()));
     if (here.kind == FmodPlace::Scene)
         hint_->setText(here.index == int(FDP_SCENE) ? "FMOD looks here for the theme that a cue plays. The order of the cues does not matter. Double-click one to give it another theme."
                                                     : QString("FMOD only looks at scene %1, so this one does nothing.").arg(FDP_SCENE));

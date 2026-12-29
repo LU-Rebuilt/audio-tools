@@ -716,7 +716,7 @@ TEST_F(CreateWindow, TonesGameSoundsAndReverbsFromTheMenu) {
     EXPECT_EQ(property("Shape")->text(1), "saw up");
     EXPECT_TRUE(property("Shape")->flags() & Qt::ItemIsEditable);
     ASSERT_TRUE(run("Sound definitions", "Flat", "Add programmer sound"));
-    EXPECT_TRUE(warning.contains("The game has to hand FMOD the sound"));
+    EXPECT_TRUE(warning.contains("The game has to hand FMOD the sound") && warning.contains("The 1.10.64 client never does"));
     EXPECT_EQ(current(), "programmer sound");
     ASSERT_TRUE(property("Sound"));
     EXPECT_TRUE(property("Sound")->text(1).startsWith("whatever the game hands to FMOD"));
@@ -733,7 +733,7 @@ TEST_F(CreateWindow, TonesGameSoundsAndReverbsFromTheMenu) {
     EXPECT_EQ(current(), "Deep");
     EXPECT_EQ(property("Decay time")->text(1), "2.91 s");
     EXPECT_EQ(property("Room")->text(1), "-1000 mB");
-    EXPECT_TRUE(view()->findChild<QLabel*>("Hint")->text().contains("only heard when the game asks"));
+    EXPECT_TRUE(view()->findChild<QLabel*>("Hint")->text().contains("only heard when the game asks FMOD for it by its name. The 1.10.64 client never does"));
     choice = "Room";
     ASSERT_TRUE(run(view()->tree()->currentItem(), "Preset…"));
     EXPECT_EQ(property("Decay time")->text(1), "0.4 s");

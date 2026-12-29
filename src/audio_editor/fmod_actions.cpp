@@ -21,7 +21,7 @@ const char* kGuidNote = "The game knows events by their GUID, which stays the sa
 const char* kNewEvent = "It is heard once something in the game names its GUID: right-click it, then Copy GUID.";
 const char* kCategoryNote = "The game finds categories by their exact name, upper and lower case included. Under another name its own volume and effects do nothing for one.";
 
-const char* kReverbNote = "It is only heard when the game asks FMOD for a reverb definition by this name.";
+const char* kReverbNote = "It is only heard when the game asks FMOD for a reverb definition by this name. The 1.10.64 client never does.";
 
 QString lastPart(const QString& path) { return path.mid(path.lastIndexOf('/') + 1); }
 
@@ -417,8 +417,8 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
                 if (shape >= 0) createOscillator(doc_, i, FevOscillatorType(shape), 440);
             });
             add("Add programmer sound", [=, this] {
-                if (askWarning("Add programmer sound", "The game has to hand FMOD the sound when the event plays; the project only says that it does, "
-                                                       "so nothing is heard here.", {}, "Add"))
+                if (askWarning("Add programmer sound", "The game has to hand FMOD the sound when the event plays. The 1.10.64 client never does, "
+                                                       "so it stays silent there, and here too.", {}, "Add"))
                     createProgrammerSound(doc_, i);
             });
             add("New event playing it…", [=, this] {

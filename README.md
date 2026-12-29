@@ -214,7 +214,7 @@ Values take FMOD Designer's units and ranges. What you do not touch keeps its ex
 | Layers, sounds on them, parameters | add, duplicate (not parameters), reorder, delete; choose the sound definition, the layer's parameter and the primary one; rename parameters |
 | Effects | add all that FMOD Designer 4.32 has: volume, pitch, the pans, occlusion, speaker level, time offset, spawn intensity, the reverb levels, and FMOD's units such as echo, flange, chorus and the filters; mute, reorder, delete; edit their curves with the mouse or as numbers, in their own units |
 | Sound definitions, their folders | create, duplicate, rename, move, delete; add sounds of the banks, silence, oscillators and programmer sounds, reorder them |
-| Reverb definitions | create from one of FMOD's presets, load another preset, duplicate, rename, reorder, delete. They are only heard when the game asks FMOD for one by its name |
+| Reverb definitions | create from one of FMOD's presets, load another preset, duplicate, rename, reorder, delete. They are only heard when the game asks FMOD for one by its name, which the 1.10.64 client never does |
 | Categories | create, rename, reorder, delete. "master" and "music" have to stay |
 | Banks | create with a first sound, add sounds, delete sounds that nothing uses, take an unused bank out of the project |
 
@@ -222,7 +222,9 @@ New objects have the settings that FMOD Designer gives them. What points to an o
 
 Some effects only make sense for one kind of event: pan for 2D, and 3D pan level, speaker spread and occlusion for 3D. The program offers only those that fit, as Designer leaves the others out of the `.fev`. The client's own files use volume, pitch, pan, 3D pan level, occlusion, the simple lowpass and one highpass, and no oscillators, programmer sounds or reverb definitions.
 
-A **programmer sound** comes from the game while it runs. The file only says that there is one, so the program cannot play it, and the game has to be made for it.
+A **programmer sound** comes from the game while it runs. The file only says that there is one, so the program cannot play it. The 1.10.64 client never supplies one: such a sound should stay silent in the game.
+
+**Reverb in the game** comes from `NDAudioMixer.dat`: a category that has a reverb there gets it with the values of the current mixer program, and only with the high audio setting.
 
 **How the game finds events.** The 1.10.64 client goes by an event's GUID and nothing else:
 - An event that the game uses can be renamed and moved, and so can the groups around it.
