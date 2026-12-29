@@ -15,6 +15,8 @@ struct Property {
     QList<Property> children;
     const Setting* setting = nullptr;  // how to change it, if it can be
     int part = -1, sound = -1;         // of FmodObject
+    QString object = {};               // the kind of object that this entry stands for, if any
+    int effect = -1;                   // the envelope of one
 };
 
 // Everything lu-assets' fmod_tree() has about the object. Numbers that Designer has no setting

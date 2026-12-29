@@ -37,14 +37,14 @@ QString loopMode(const QString& value) {
     return number && (m & 0xff) < 3 ? modes[m & 0xff] : value;
 }
 
-Property describe(const FmodNode& node, int part, int sound) {
+Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
     auto entry = [&](const QString& kind, const char* field, const QString& value) {
         const Setting* s = findSetting(kind, field);
         return Property{s->name, value, {}, s, part, sound};
     };
     auto yesNo = [](bool yes) { return QString(yes ? "yes" : "no"); };
     const QString kind = QString::fromStdString(node.kind);
-    Property p{kind.left(1).toUpper() + kind.mid(1) + ": " + QString::fromStdString(node.name), {}, {}};
+    Property p{kind.left(1).toUpper() + kind.mid(1) + ": " + QString::fromStdString(node.name), {}, {}, nullptr, part, sound, kind, effect};
     Property raw{"As stored in the file", {}, {}};
     if (kind == "layer") p.name = "Layer " + QString::fromStdString(node.name);
     for (const auto& f : node.fields) {
@@ -102,7 +102,7 @@ Property describe(const FmodNode& node, int part, int sound) {
     for (const auto& c : node.children) {
         const QString below = QString::fromStdString(c.kind);
         const int place = count[below]++;
-        if (parts.contains(below) || kind == "scene") p.children.append(below == "sound" ? describe(c, part, place) : describe(c, place, -1));
+        if (parts.contains(below) || kind == "scene") p.children.append(below == "sound" ? describe(c, part, place) : below == "effect" ? describe(c, part, -1, place) : describe(c, place, -1));
     }
     if (!raw.children.isEmpty()) p.children.append(raw);
     return p;
@@ -148,7 +148,10 @@ QList<ShownChange> shownChanges(const std::vector<lu::assets::FmodChange>& chang
         s.setting = setting ? setting->name : field;
         s.before = shownValue(kind, field, before);
         s.after = shownValue(kind, field, after);
-        s.minor = storedNumbers().contains(field) || c.editor_only;
+        // Samples only get another number when one before them is added or deleted.
+        s.minor = storedNumbers().contains(field) || c.editor_only || (kind == "waveform" && field == "place in bank") ||
+                  // It follows from what is in the event.
+                  (kind == "event" && field == "type");
         if (kind == "sound" && field == "loop mode") {
             s.before = loopMode(before);
             s.after = loopMode(after);

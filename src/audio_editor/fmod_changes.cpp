@@ -1,0 +1,395 @@
+#include "fmod_changes.h"
+
+#include "fmod/diff/fmod_diff.h"
+
+#include <QHash>
+#include <QSet>
+
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <optional>
+
+namespace audio_editor {
+
+using namespace lu::assets;
+
+namespace {
+
+QString text(const std::string& s) { return QString::fromStdString(s); }
+QString lastPart(const QString& path) { return path.mid(path.lastIndexOf('/') + 1); }
+QString around(const QString& path) { return path.left(std::max<qsizetype>(0, path.lastIndexOf('/'))); }
+
+// All objects of a kind, with their paths, in the order of the file.
+template <class T> struct Item { T* object; QString path; int parent = -1; };
+
+struct Objects {
+    std::vector<Item<FevEventGroup>> groups;
+    std::vector<Item<FevEvent>> events;  // parent: the group
+    std::vector<Item<FevEventCategory>> categories;
+
+    explicit Objects(FevFile& fev) {
+        std::function<void(std::vector<FevEventGroup>&, const QString&, int)> group = [&](auto& list, const QString& path, int parent) {
+            for (auto& g : list) {
+                const int me = int(groups.size());
+                groups.push_back({&g, path + text(g.name), parent});
+                for (auto& e : g.events) events.push_back({&e, path + text(g.name) + "/" + text(e.name), me});
+                group(g.subgroups, path + text(g.name) + "/", me);
+            }
+        };
+        group(fev.event_groups, {}, -1);
+        std::function<void(FevEventCategory&, const QString&, int)> category = [&](auto& c, const QString& path, int parent) {
+            const int me = int(categories.size());
+            categories.push_back({&c, path, parent});
+            for (auto& s : c.subcategories) category(s, parent < 0 ? text(s.name) : path + "/" + text(s.name), me);
+        };
+        category(fev.root_category, text(fev.root_category.name), -1);
+    }
+};
+
+// For each object after, the one before that it was; -1: new.
+using Match = std::vector<int>;
+
+// Objects with the same key; several with one key in turn. An empty key matches nothing.
+template <class A, class Key> void matchBy(Match& now, std::vector<bool>& used, const std::vector<A>& before, const std::vector<A>& after, const Key& key) {
+    std::map<QString, std::vector<int>> were;
+    for (size_t i = 0; i < before.size(); ++i)
+        if (const QString k = used[i] ? QString() : key(before[i]); !k.isEmpty()) were[k].push_back(int(i));
+    for (size_t i = 0; i < after.size(); ++i) {
+        if (now[i] >= 0) continue;
+        const auto it = were.find(key(after[i]));
+        if (it == were.end() || it->second.empty()) continue;
+        now[i] = it->second.front();
+        used[size_t(now[i])] = true;
+        it->second.erase(it->second.begin());
+    }
+}
+
+QString guid(const FevEvent& e) { return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(e.guid), sizeof e.guid).toHex()); }
+
+// An object's settings and parts in one text, without its name.
+QString contents(const FmodNode& n) {
+    QString all;
+    for (const auto& f : n.fields) all += text(f.name) + "=" + text(f.value) + ";";
+    for (const auto& c : n.children) all += "{" + text(c.kind) + " " + text(c.name) + ":" + contents(c) + "}";
+    return all;
+}
+
+// Whether those that both have come in another order.
+bool reordered(const std::vector<int>& places) { return !std::is_sorted(places.begin(), places.end()); }
+
+// Layers have only their number for a name, and a parameter may have another name: gives the parts of
+// an event before the names they have now, so that each is compared with itself.
+void alignParts(FmodNode& before, const FmodNode& after, const std::string& kind, const QString& event, QList<ObjectChange>& out) {
+    std::vector<FmodNode> a;
+    std::vector<const FmodNode*> b;
+    for (const auto& c : before.children) if (c.kind == kind) a.push_back(c);
+    for (const auto& c : after.children) if (c.kind == kind) b.push_back(&c);
+    Match now(b.size(), -1);
+    std::vector<bool> used(a.size());
+    auto take = [&](const std::function<bool(const FmodNode&, const FmodNode&)>& same) {
+        for (size_t i = 0; i < b.size(); ++i)
+            for (size_t k = 0; now[i] < 0 && k < a.size(); ++k)
+                if (!used[k] && same(a[k], *b[i])) {
+                    now[i] = int(k);
+                    used[k] = true;
+                }
+    };
+    if (kind == "layer") {
+        // Unchanged in place, unchanged elsewhere, changed in place, then the rest in turn.
+        for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+            if (contents(a[i]) == contents(*b[i])) { now[i] = int(i); used[i] = true; }
+        take([](const auto& x, const auto& y) { return contents(x) == contents(y); });
+        take([](const auto& x, const auto& y) { return x.key == y.key; });
+    } else {
+        take([](const auto& x, const auto& y) { return x.key == y.key; });
+        take([](const auto& x, const auto& y) { return contents(x) == contents(y); });
+    }
+    if (a.size() == b.size()) take([](const auto&, const auto&) { return true; });
+
+    const QString what = text(kind);
+    std::vector<FmodNode> list;
+    std::vector<int> order;
+    for (size_t i = 0; i < b.size(); ++i) {
+        if (now[i] < 0) {
+            out.append({ObjectChange::Created, what, event + " / " + what + " " + text(b[i]->name), {}, {}});
+            list.push_back(*b[i]);
+            continue;
+        }
+        FmodNode n = a[size_t(now[i])];
+        order.push_back(now[i]);
+        if (kind != "layer" && n.name != b[i]->name)
+            out.append({ObjectChange::Renamed, what, event + " / " + what + " " + text(b[i]->name), text(n.name), text(b[i]->name)});
+        n.name = b[i]->name;
+        n.key = b[i]->key;
+        list.push_back(std::move(n));
+    }
+    for (size_t k = 0; k < a.size(); ++k)
+        if (!used[k]) out.append({ObjectChange::Deleted, what, event + " / " + what + " " + text(a[k].name), {}, {}});
+    if (reordered(order)) out.append({ObjectChange::Moved, what, event, {}, "another order of its " + what + "s"});
+    // In their places among the others.
+    std::vector<FmodNode> children;
+    bool done = false;
+    for (auto& c : before.children) {
+        if (c.kind != kind) { children.push_back(std::move(c)); continue; }
+        if (!done) children.insert(children.end(), list.begin(), list.end());
+        done = true;
+    }
+    if (!done) children.insert(children.end(), list.begin(), list.end());
+    before.children = std::move(children);
+}
+
+// "event group A / event group B / event C / layer 1" as "A/B/C / layer 1".
+QString shortPath(const QString& path) {
+    QStringList parts = path.split(" / ");
+    QString front;
+    while (!parts.isEmpty() && (parts[0].startsWith("event group ") || parts[0].startsWith("event "))) {
+        const QString name = parts[0].mid(parts[0].startsWith("event group ") ? 12 : 6);
+        front += front.isEmpty() ? name : "/" + name;
+        parts.removeFirst();
+    }
+    if (!front.isEmpty()) parts.prepend(front);
+    return parts.join(" / ");
+}
+
+void each(FmodNode& a, const FmodNode& b, const std::string& kind, const QString& path, const std::function<void(FmodNode&, const FmodNode&, const QString&)>& f) {
+    for (size_t i = 0; i < std::min(a.children.size(), b.children.size()); ++i) {
+        const auto& c = b.children[i];
+        if (c.kind == kind) f(a.children[i], c, path + text(c.name));
+        else if (c.kind == "event group") each(a.children[i], c, kind, path + text(c.name) + "/", f);
+    }
+}
+
+} // namespace
+
+QString wordFor(ObjectChange::Type t) {
+    switch (t) {
+    case ObjectChange::Created: return "created";
+    case ObjectChange::Deleted: return "deleted";
+    case ObjectChange::Renamed: return "renamed";
+    case ObjectChange::Moved: return "moved";
+    }
+    return {};
+}
+
+ProjectChanges projectChanges(const FevFile& was, const FevFile& is) {
+    ProjectChanges out;
+    auto& list = out.objects;
+    FevFile before = was, after = is;
+    const Objects a(before), b(after);
+    // The project before, in the form it has now: what was created is in it already, what was
+    // deleted is not, and the rest has its settings from before. What then differs are settings.
+    FevFile then = is;
+    const Objects t(then);
+
+    // ── sound definitions ──
+    std::vector<Item<FevSoundDefinition>> da, db;
+    for (auto& d : before.sound_definitions) da.push_back({&d, text(d.name)});
+    for (auto& d : after.sound_definitions) db.push_back({&d, text(d.name)});
+    const auto sounds = [](const Item<FevSoundDefinition>& d) {
+        QString all;
+        for (const auto& w : d.object->waveforms)
+            if (const auto* s = std::get_if<FevWavetableParams>(&w.params)) all += text(s->bank_name) + "|" + text(s->filename) + ";";
+        return all;
+    };
+    Match nd(db.size(), -1);
+    std::vector<bool> ud(da.size());
+    matchBy(nd, ud, da, db, [](const auto& d) { return d.path; });
+    matchBy(nd, ud, da, db, [&](const auto& d) { const QString s = sounds(d); return s.isEmpty() ? s : s + lastPart(d.path); });
+    matchBy(nd, ud, da, db, sounds);
+    matchBy(nd, ud, da, db, [](const auto& d) { return lastPart(d.path); });
+    std::vector<int> definitionNow(da.size(), -1);
+    const uint32_t configs = uint32_t(then.sound_definition_configs.size());
+    then.sound_definition_configs.insert(then.sound_definition_configs.end(), was.sound_definition_configs.begin(), was.sound_definition_configs.end());
+    for (size_t i = 0; i < db.size(); ++i) {
+        if (nd[i] < 0) {
+            list.append({ObjectChange::Created, "sound definition", db[i].path, {}, {}});
+            continue;
+        }
+        const auto& old = da[size_t(nd[i])];
+        definitionNow[size_t(nd[i])] = int(i);
+        auto& d = then.sound_definitions[i];
+        d.config_index = configs + old.object->config_index;
+        d.waveforms = old.object->waveforms;
+        if (old.path == db[i].path) continue;
+        const bool moved = around(old.path) != around(db[i].path);
+        list.append({moved ? ObjectChange::Moved : ObjectChange::Renamed, "sound definition", db[i].path, old.path, db[i].path});
+    }
+    for (size_t i = 0; i < da.size(); ++i)
+        if (!ud[i]) list.append({ObjectChange::Deleted, "sound definition", da[i].path, {}, {}});
+    // For sounds of events that played one of these.
+    const size_t kept = then.sound_definitions.size();
+    for (size_t i = 0; i < da.size(); ++i)
+        if (!ud[i]) {
+            definitionNow[i] = int(then.sound_definitions.size());
+            FevSoundDefinition d = *da[i].object;
+            d.config_index += configs;
+            then.sound_definitions.push_back(std::move(d));
+        }
+
+    // ── events ──
+    Match ne(b.events.size(), -1);
+    std::vector<bool> ue(a.events.size());
+    matchBy(ne, ue, a.events, b.events, [](const auto& e) { return guid(*e.object) + e.path; });
+    matchBy(ne, ue, a.events, b.events, [](const auto& e) { return guid(*e.object) + text(e.object->name); });
+    // Only one that no two have says that it is the same event.
+    QHash<QString, int> had, have;
+    for (const auto& e : a.events) ++had[guid(*e.object)];
+    for (const auto& e : b.events) ++have[guid(*e.object)];
+    matchBy(ne, ue, a.events, b.events, [&](const auto& e) { const QString g = guid(*e.object); return had[g] == 1 && have[g] == 1 ? g : QString(); });
+    // ── groups ── by path, then by their events.
+    Match ng(b.groups.size(), -1);
+    std::vector<bool> ug(a.groups.size());
+    matchBy(ng, ug, a.groups, b.groups, [](const auto& g) { return g.path; });
+    for (size_t g = 0; g < b.groups.size(); ++g) {
+        if (ng[g] >= 0) continue;
+        std::map<int, int> from;
+        for (size_t e = 0; e < b.events.size(); ++e) {
+            if (ne[e] < 0) continue;
+            int now = b.events[e].parent, then_ = a.events[size_t(ne[e])].parent;
+            // As far up as it is from the event.
+            while (now >= 0 && then_ >= 0 && now != int(g)) {
+                now = b.groups[size_t(now)].parent;
+                then_ = a.groups[size_t(then_)].parent;
+            }
+            if (now == int(g) && then_ >= 0 && !ug[size_t(then_)]) ++from[then_];
+        }
+        if (from.empty()) continue;
+        ng[g] = std::max_element(from.begin(), from.end(), [](const auto& x, const auto& y) { return x.second < y.second; })->first;
+        ug[size_t(ng[g])] = true;
+    }
+    // One without events, by its name or its place.
+    matchBy(ng, ug, a.groups, b.groups, [](const auto& g) { return g.object->events.empty() && g.object->subgroups.empty() ? lastPart(g.path) : QString(); });
+    // The group around one, as a place before.
+    const auto groupBefore = [&](int parent) { return parent < 0 ? -1 : ng[size_t(parent)] < 0 ? -2 : ng[size_t(parent)]; };
+    const auto note = [&](const QString& kind, const QString& from, const QString& to, bool moved) {
+        if (moved) list.append({ObjectChange::Moved, kind, to, from, to});
+        else if (lastPart(from) != lastPart(to)) list.append({ObjectChange::Renamed, kind, to, lastPart(from), lastPart(to)});
+    };
+    std::map<int, std::vector<int>> orderGroups, orderEvents;
+    for (size_t g = 0; g < b.groups.size(); ++g) {
+        if (ng[g] < 0) {
+            list.append({ObjectChange::Created, "event group", b.groups[g].path, {}, {}});
+            continue;
+        }
+        const auto& old = a.groups[size_t(ng[g])];
+        t.groups[g].object->user_properties = old.object->user_properties;
+        const bool moved = groupBefore(b.groups[g].parent) != old.parent;
+        note("event group", old.path, b.groups[g].path, moved);
+        if (!moved) orderGroups[b.groups[g].parent].push_back(ng[g]);
+    }
+    for (size_t g = 0; g < a.groups.size(); ++g)
+        if (!ug[g]) list.append({ObjectChange::Deleted, "event group", a.groups[g].path, {}, {}});
+
+    // ── categories ──
+    Match nc(b.categories.size(), -1);
+    std::vector<bool> uc(a.categories.size());
+    matchBy(nc, uc, a.categories, b.categories, [](const auto& c) { return c.path; });
+    // A new name: the one that its events had, or else one in the same place with the same settings.
+    std::map<QString, std::map<QString, int>> eventsFrom;
+    for (size_t e = 0; e < b.events.size(); ++e)
+        if (ne[e] >= 0) ++eventsFrom[text(b.events[e].object->category)][text(a.events[size_t(ne[e])].object->category)];
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t c = 1; c < b.categories.size(); ++c) {
+            if (nc[c] >= 0) continue;
+            for (size_t k = 1; k < a.categories.size() && nc[c] < 0; ++k) {
+                const auto &x = *a.categories[k].object, &y = *b.categories[c].object;
+                const bool same = x.volume == y.volume && x.pitch == y.pitch && x.max_streams == y.max_streams && x.subcategories.size() == y.subcategories.size();
+                if (uc[k] || nc[size_t(b.categories[c].parent)] != a.categories[k].parent) continue;
+                if (pass ? same : eventsFrom[b.categories[c].path].count(a.categories[k].path) > 0) {
+                    nc[c] = int(k);
+                    uc[k] = true;
+                }
+            }
+        }
+    std::map<QString, QString> categoryNow;
+    std::map<int, std::vector<int>> orderCategories;
+    for (size_t c = 0; c < b.categories.size(); ++c) {
+        if (nc[c] < 0) {
+            list.append({ObjectChange::Created, "category", b.categories[c].path, {}, {}});
+            continue;
+        }
+        const auto& old = a.categories[size_t(nc[c])];
+        categoryNow[old.path] = b.categories[c].path;
+        auto& to = *t.categories[c].object;
+        to.volume = old.object->volume;
+        to.pitch = old.object->pitch;
+        to.max_streams = old.object->max_streams;
+        to.max_playback_behavior = old.object->max_playback_behavior;
+        note("category", old.path, b.categories[c].path, false);
+        orderCategories[b.categories[c].parent].push_back(nc[c]);
+    }
+    for (size_t c = 0; c < a.categories.size(); ++c)
+        if (!uc[c]) list.append({ObjectChange::Deleted, "category", a.categories[c].path, {}, {}});
+
+    for (size_t e = 0; e < b.events.size(); ++e) {
+        if (ne[e] < 0) {
+            list.append({ObjectChange::Created, "event", b.events[e].path, {}, {}});
+            continue;
+        }
+        const auto& old = a.events[size_t(ne[e])];
+        FevEvent now = *old.object;
+        now.name = b.events[e].object->name;
+        if (const auto c = categoryNow.find(text(now.category)); c != categoryNow.end()) now.category = c->second.toStdString();
+        for (auto& l : now.layers)
+            for (auto& s : l.sound_instances)
+                if (s.sound_definition_index < definitionNow.size()) s.sound_definition_index = uint16_t(definitionNow[s.sound_definition_index]);
+        *t.events[e].object = std::move(now);
+        const bool moved = groupBefore(b.events[e].parent) != old.parent;
+        note("event", old.path, b.events[e].path, moved);
+        if (!moved) orderEvents[b.events[e].parent].push_back(ne[e]);
+    }
+    for (size_t e = 0; e < a.events.size(); ++e)
+        if (!ue[e]) list.append({ObjectChange::Deleted, "event", a.events[e].path, {}, {}});
+
+    const auto orders = [&](const auto& all, const auto& groups, const QString& what) {
+        for (const auto& [parent, places] : all)
+            if (reordered(places)) list.append({ObjectChange::Moved, what, parent < 0 ? QString("(top)") : groups[size_t(parent)].path, {}, "another order of its " + (what == "category" ? QString("categories") : what + "s")});
+    };
+    orders(orderGroups, b.groups, "event group");
+    orders(orderEvents, b.groups, "event");
+    orders(orderCategories, b.categories, "category");
+
+    // ── the parts of events, and settings ──
+    FmodNode x = fmod_tree(then);
+    const FmodNode y = fmod_tree(is);
+    size_t n = 0;
+    std::erase_if(x.children, [&](const FmodNode& c) { return c.kind == "sound definition" && n++ >= kept; });
+    // Banks were not looked at yet.
+    std::erase_if(x.children, [](const FmodNode& c) { return c.kind == "bank"; });
+    std::vector<FmodNode> banks;
+    for (auto& c : fmod_tree(was).children)
+        if (c.kind == "bank") banks.push_back(c);
+    x.children.insert(x.children.begin(), banks.begin(), banks.end());
+    FmodNode eventsNow = y;
+    std::erase_if(eventsNow.children, [](const FmodNode& c) { return c.kind != "event group"; });
+    std::vector<FmodNode*> groups;
+    for (auto& c : x.children)
+        if (c.kind == "event group") groups.push_back(&c);
+    for (size_t g = 0; g < groups.size(); ++g) {
+        FmodNode one, other;
+        one.children.push_back(std::move(*groups[g]));
+        other.children.push_back(eventsNow.children[g]);
+        each(one, other, "event", {}, [&](FmodNode& p, const FmodNode& q, const QString& path) {
+            alignParts(p, q, "parameter", path, list);
+            alignParts(p, q, "layer", path, list);
+        });
+        *groups[g] = std::move(one.children[0]);
+    }
+    std::vector<FmodChange> settings;
+    for (auto& c : fmod_diff(x, y)) {
+        if (!c.field.empty() || (c.type != FmodChange::Type::Added && c.type != FmodChange::Type::Removed)) {
+            settings.push_back(std::move(c));
+            continue;
+        }
+        const QString path = text(c.object), last = path.mid(path.lastIndexOf(" / ") + (path.contains(" / ") ? 3 : 0));
+        const QString kind = last.section(' ', 0, 0);
+        list.append({c.type == FmodChange::Type::Added ? ObjectChange::Created : ObjectChange::Deleted, kind,
+                     path == last ? last.mid(kind.size() + 1) : shortPath(path), {}, {}});
+    }
+    out.settings = shownChanges(settings);
+    for (auto& s : out.settings) s.object = shortPath(s.object);
+    return out;
+}
+
+} // namespace audio_editor

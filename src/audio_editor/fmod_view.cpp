@@ -14,6 +14,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
@@ -37,9 +38,8 @@ using namespace lu::assets;
 
 namespace {
 
-constexpr int kNode = Qt::UserRole, kPlays = Qt::UserRole + 1, kIndex = Qt::UserRole + 2, kPlace = Qt::UserRole + 3;
 // Of a property's value that can be changed.
-constexpr int kSetting = Qt::UserRole, kStored = Qt::UserRole + 1, kSeveral = Qt::UserRole + 2;
+constexpr int kSetting = Qt::UserRole, kStored = Qt::UserRole + 1, kSeveral = Qt::UserRole + 20;
 constexpr const char* kRaw = "As stored in the file";
 constexpr int kSteps = 1000;
 
@@ -137,13 +137,42 @@ void takeValues(FmodNode& to, FmodNode& from) {
     for (size_t i = 0; i < std::min(to.children.size(), from.children.size()); ++i) takeValues(to.children[i], from.children[i]);
 }
 
+// The names on the way to an entry.
+QString wayTo(const QTreeWidgetItem* item, int role) {
+    QString way;
+    for (; item; item = item->parent()) way = "\n" + item->data(0, role).toString() + way;
+    return way;
+}
+
 QList<QTreeWidgetItem*> allBelow(const QTreeWidget* tree) {
     QList<QTreeWidgetItem*> all;
     for (QTreeWidgetItemIterator i(const_cast<QTreeWidget*>(tree)); *i; ++i) all << *i;
     return all;
 }
 
+void fillMenu(QMenu* menu, const QList<FmodView::Action>& actions) {
+    menu->clear();
+    for (const auto& a : actions) {
+        if (a.text.isEmpty()) {
+            menu->addSeparator();
+            continue;
+        }
+        menu->addAction(a.text, a.run)->setEnabled(a.enabled);
+    }
+    if (actions.isEmpty()) menu->addAction("Nothing to do here")->setEnabled(false);
+}
+
 } // namespace
+
+void FmodView::offer(QTreeWidget* tree, const QPoint& at) {
+    if (refresh_.isActive()) refresh();
+    auto* item = tree->itemAt(at);
+    if (!item) return;
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    fillMenu(menu, actions(item));
+    menu->popup(tree->viewport()->mapToGlobal(at));
+}
 
 FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     : DocumentView(std::move(document), services), doc_(static_cast<FmodDocument&>(this->document())), root_(fmod_tree(doc_.fev())) {
@@ -163,7 +192,14 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     unsaved_->setWordWrap(true);
     auto* left = new QWidget;
     auto* column = new QVBoxLayout(left);
-    column->addWidget(search_);
+    edit_ = new QPushButton("Edit");
+    edit_->setObjectName("Edit");
+    edit_->setToolTip("What can be done with the selected entry; a right-click shows the same");
+    edit_->setMenu(new QMenu(edit_));
+    auto* searchRow = new QHBoxLayout;
+    searchRow->addWidget(search_, 1);
+    searchRow->addWidget(edit_);
+    column->addLayout(searchRow);
     column->addWidget(tree_);
     column->addWidget(found_);
     column->addWidget(unsaved_);
@@ -272,12 +308,22 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
         if (i && properties_->currentColumn() != 1) properties_->setCurrentItem(i, 1);
     });
     connect(properties_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int column) {
-        if (column != 1 && (i->flags() & Qt::ItemIsEditable)) properties_->editItem(i, 1);
+        if (i->data(0, kKind).toString() == "effect") editCurve(i->data(0, kPlace).value<FmodPlace>(), i->data(0, kEffect).toInt());
+        else if (i->text(0) == "Category" && place(tree_->currentItem()).kind == FmodPlace::Event) chooseCategory(selectedEvents());
+        else if (column != 1 && (i->flags() & Qt::ItemIsEditable)) properties_->editItem(i, 1);
     });
+    connect(edit_->menu(), &QMenu::aboutToShow, this, [this] {
+        if (refresh_.isActive()) refresh();
+        fillMenu(edit_->menu(), actions(tree_->currentItem()));
+    });
+    for (auto* t : {tree_, properties_}) {
+        t->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(t, &QWidget::customContextMenuRequested, this, [this, t](const QPoint& at) { offer(t, at); });
+    }
     connect(replace_, &QPushButton::clicked, this, &FmodView::replaceSound);
     connect(export_, &QPushButton::clicked, this, &FmodView::exportSound);
     askSound = [this] {
-        const QString p = QFileDialog::getOpenFileName(this, "Replace sound", QSettings().value("soundFiles").toString(), "Sounds (*.wav *.ogg *.mp3 *.mp2)");
+        const QString p = QFileDialog::getOpenFileName(this, "Choose a sound", QSettings().value("soundFiles").toString(), "Sounds (*.wav *.ogg *.mp3 *.mp2)");
         if (!p.isEmpty()) QSettings().setValue("soundFiles", QFileInfo(p).absolutePath());
         return p;
     };
@@ -288,6 +334,14 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
         return p;
     };
     askSwap = [this](const SoundSwap& s) { return audio_editor::askSwap(this, s); };
+    askName = [this](auto&&... a) { return audio_editor::askName(this, a...); };
+    askChoice = [this](auto&&... a) { return audio_editor::askChoice(this, a...); };
+    askWarning = [this](auto&&... a) { return audio_editor::askWarning(this, a...); };
+    askUserProperties = [this](auto&&... a) { return audio_editor::askUserProperties(this, a...); };
+    askCurve = [this](const CurveQuestion& c) { return audio_editor::askCurve(this, c); };
+    askEncoding = [this](const QString& file, const QString& bank, MpegSettings& s) { return audio_editor::askEncoding(this, file, bank, s); };
+    askBank = [this](BankQuestion& b) { return audio_editor::askBank(this, b); };
+    askAddition = [this](const SoundAddition& a, QString& definition) { return audio_editor::askAddition(this, a, definition); };
     askReview = [this](const QString& to, bool& all) { return audio_editor::askReview(this, doc_, to, all); };
 
     // Not at once: an edit can come from an editor in the list that is about to be filled again.
@@ -315,11 +369,13 @@ QTreeWidgetItem* FmodView::entry(QTreeWidgetItem* parent, const QString& text, c
     item->setData(0, kNode, QVariant::fromValue(static_cast<const void*>(node)));
     item->setData(0, kPlays, int(plays));
     item->setData(0, kIndex, index);
+    item->setData(0, kKey, text);
     return item;
 }
 
 void FmodView::addGroup(QTreeWidgetItem* parent, const FevEventGroup& group, const FmodNode& node) {
     auto* item = entry(parent, QString::fromStdString(group.name), &node);
+    item->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Group, groups_++}));
     // fmod_tree() has the groups first, then the events, each in the file's order.
     size_t child = 0;
     for (const auto& g : group.subgroups) addGroup(item, g, node.children.at(child++));
@@ -374,6 +430,9 @@ void FmodView::fill() {
     auto* definitions = entry(top, "Sound definitions");
     auto* categories = entry(top, "Categories");
     auto* banks = entry(top, "Banks");
+    events->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Group, -1}));
+    definitions->setData(0, kFolder, "/");
+    banks->setData(0, kBank, "");
     QTreeWidgetItem* reverbs = nullptr;
     size_t group = 0, definition = 0;
     QHash<QString, QTreeWidgetItem*> folders;
@@ -390,7 +449,10 @@ void FmodView::fill() {
             QString at;
             for (qsizetype i = 0; i + 1 < path.size(); ++i) {
                 at += "/" + path[i];
-                if (!folders.contains(at)) folders[at] = entry(parent, path[i]);
+                if (!folders.contains(at)) {
+                    folders[at] = entry(parent, path[i]);
+                    folders[at]->setData(0, kFolder, at + "/");
+                }
                 parent = folders[at];
             }
             auto* item = entry(parent, path.isEmpty() ? QString("(no name)") : path.last(), &n, Plays::Definition, int(definition));
@@ -405,6 +467,7 @@ void FmodView::fill() {
             ++definition;
         } else if (n.kind == "bank") {
             auto* item = entry(banks, QString::fromStdString(n.name), &n);
+            item->setData(0, kBank, QString::fromStdString(n.name));
             try {
                 const auto& header = doc_.banks().header(n.name);
                 for (uint32_t i = 0; i < header.samples.size(); ++i) {
@@ -569,10 +632,16 @@ void FmodView::addProperties(QTreeWidgetItem* parent, const QList<Property>& lis
     const auto all = place.kind == FmodPlace::Nothing ? QList<FmodPlace>{} : places();
     for (const auto& p : list) {
         auto* item = new QTreeWidgetItem(parent, {p.name, p.value});
+        item->setData(0, kKey, p.name);
         item->setToolTip(1, p.value);
         FmodPlace at = place;
         if (p.part >= 0) at.part = p.part;
         at.sound = p.sound;
+        if (!p.object.isEmpty()) {
+            item->setData(0, kKind, p.object);
+            item->setData(0, kPlace, QVariant::fromValue(at));
+            item->setData(0, kEffect, p.effect);
+        }
         const auto value = p.setting ? doc_.value(at, *p.setting) : std::nullopt;
         if (value) {
             item->setFlags(item->flags() | Qt::ItemIsEditable);
@@ -599,22 +668,36 @@ void FmodView::change(QTreeWidgetItem* item, double stored) {
 void FmodView::refresh() {
     refresh_.stop();
     stop();
-    auto now = fmod_tree(doc_.fev());
-    takeValues(root_, now);
-    for (auto& s : samples_)
-        if (s.definition >= 0)
-            s.ms = std::get<FevWavetableParams>(doc_.fev().sound_definitions[size_t(s.definition)].waveforms[size_t(s.waveform)].params).length_ms;
+    const bool moved = structure_ != doc_.structure();
+    const QString shownWay = wayTo(tree_->currentItem(), kKey);
+    if (!moved) {
+        auto now = fmod_tree(doc_.fev());
+        takeValues(root_, now);
+        for (auto& s : samples_)
+            if (s.definition >= 0)
+                s.ms = std::get<FevWavetableParams>(doc_.fev().sound_definitions[size_t(s.definition)].waveforms[size_t(s.waveform)].params).length_ms;
+    }
     // The list stays as it was looked at.
     const auto before = allBelow(properties_);
     const qsizetype current = before.indexOf(properties_->currentItem());
     const int at = properties_->verticalScrollBar()->value();
     QList<bool> open;
-    for (auto* i : before) open << i->isExpanded();
+    QHash<QString, bool> openByWay;
+    for (auto* i : before) {
+        open << i->isExpanded();
+        openByWay[wayTo(i, kKey)] = i->isExpanded();
+    }
     refreshing_ = true;
+    if (moved) rebuild();
     show(tree_->currentItem());
     refreshing_ = false;
     const auto after = allBelow(properties_);
-    if (after.size() == open.size()) {
+    if (moved || after.size() != open.size()) {
+        if (wayTo(tree_->currentItem(), kKey) == shownWay)
+            for (auto* i : after)
+                if (const auto was = openByWay.constFind(wayTo(i, kKey)); was != openByWay.constEnd()) i->setExpanded(*was);
+        properties_->verticalScrollBar()->setValue(at);
+    } else {
         for (qsizetype i = 0; i < after.size(); ++i) after[i]->setExpanded(open[i]);
         if (current >= 0) properties_->setCurrentItem(after[current], 1);
         properties_->verticalScrollBar()->setValue(at);
@@ -622,12 +705,52 @@ void FmodView::refresh() {
     markFiles();
 }
 
+// The tree anew, looking as it did, with the object of the last step selected.
+void FmodView::rebuild() {
+    structure_ = doc_.structure();
+    QSet<QString> open;
+    for (auto* i : allBelow(tree_))
+        if (i->isExpanded()) open << wayTo(i, kKey);
+    // The entry that was looked at, or what was around it.
+    QStringList ways;
+    for (auto* i = tree_->currentItem(); i; i = i->parent()) ways << wayTo(i, kKey);
+    const int at = tree_->verticalScrollBar()->value();
+    const QSignalBlocker quiet(tree_);
+    tree_->clear();
+    events_.clear();
+    samples_.clear();
+    banks_.clear();
+    categories_ = groups_ = 0;
+    root_ = fmod_tree(doc_.fev());
+    fill();
+    search(search_->text());
+    const FmodPlace shown = doc_.shown();
+    QTreeWidgetItem* current = nullptr;
+    qsizetype best = ways.size();
+    for (auto* i : allBelow(tree_)) {
+        const QString way = wayTo(i, kKey);
+        if (search_->text().trimmed().isEmpty()) i->setExpanded(open.contains(way));
+        if (shown.kind != FmodPlace::Nothing && shown.kind != FmodPlace::Bank && place(i) == shown) {
+            current = i;
+            best = -1;
+        } else if (const qsizetype k = ways.indexOf(way); k >= 0 && k < best) {
+            current = i;
+            best = k;
+        }
+    }
+    tree_->verticalScrollBar()->setValue(at);
+    if (!current) return;
+    for (auto* i = current->parent(); i; i = i->parent()) i->setExpanded(true);
+    tree_->setCurrentItem(current);
+    tree_->scrollToItem(current);
+}
+
 void FmodView::markFiles() {
     QStringList files;
     if (doc_.path().isEmpty() || doc_.projectChanged()) files << (doc_.path().isEmpty() ? doc_.title() : QFileInfo(doc_.path()).fileName());
     for (const auto& [item, bank] : banks_) {
-        const bool changed = !doc_.banks().changed(bank).empty();
-        if (changed) files << QFileInfo(doc_.banks().file(bank)).fileName();
+        const bool changed = doc_.banks().isChanged(bank);
+        if (changed) files << (doc_.banks().isNew(bank) ? QString::fromStdString(bank) + ".fsb" : QFileInfo(doc_.banks().file(bank)).fileName());
         QString text = item->text(0);
         if (text.endsWith(" *")) text.chop(2);
         item->setText(0, changed ? text + " *" : text);
@@ -654,7 +777,10 @@ void FmodView::replaceSound() {
     const QString path = askSound();
     if (path.isEmpty()) return;
     try {
-        const SoundSwap swap = doc_.planSwap(s.bank, s.index, path);
+        std::unique_ptr<QTemporaryFile> made;
+        const QString file = encoded(path, s.bank, made);
+        if (file.isEmpty()) return;
+        const SoundSwap swap = doc_.planSwap(s.bank, s.index, file, QFileInfo(path).fileName());
         if (askSwap(swap)) doc_.swap(swap);
     } catch (const std::exception& e) {
         emit failed(QFileInfo(path).fileName() + " cannot be used: " + QString::fromUtf8(e.what()));

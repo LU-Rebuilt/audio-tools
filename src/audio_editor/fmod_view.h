@@ -5,9 +5,11 @@
 #include "event_playback.h"
 #include "fmod_document.h"
 #include "fmod_properties.h"
+#include "fmod_questions.h"
 
 #include "fmod/diff/fmod_diff.h"
 
+#include <QTemporaryFile>
 #include <QTimer>
 
 #include <functional>
@@ -45,8 +47,24 @@ public:
     std::function<QString(const QString& name)> askExport;      // where to write one
     std::function<bool(const SoundSwap&)> askSwap;
     std::function<bool(const QString& to, bool& allBanks)> askReview;
+    std::function<std::optional<QString>(const QString& title, const QString& label, const QString& now, const QString& note)> askName;
+    std::function<int(const QString& title, const QString& label, const QStringList& list, int now)> askChoice;
+    std::function<bool(const QString& title, const QString& text, const QStringList& list, const QString& button)> askWarning;
+    std::function<std::optional<std::vector<lu::assets::FevUserProperty>>(const QString& title, const std::vector<lu::assets::FevUserProperty>& now)> askUserProperties;
+    std::function<std::optional<std::vector<lu::assets::FevEffectEnvelopePoint>>(const CurveQuestion&)> askCurve;
+    std::function<Encode(const QString& file, const QString& bank, MpegSettings&)> askEncoding;
+    std::function<bool(BankQuestion&)> askBank;
+    std::function<bool(const SoundAddition&, QString& definition)> askAddition;
+    QString ffmpeg = findFfmpeg();  // empty: not installed
+
+    // What can be done with an entry of the project's tree or of the list of settings. One
+    // without a text is a line between others.
+    struct Action { QString text; std::function<void()> run; bool enabled = true; };
+    QList<Action> actions(const QTreeWidgetItem* item);
 
 private:
+    // Data of the entries. Those of the settings have the last three too.
+    enum Role { kNode = Qt::UserRole, kPlays, kIndex, kPlace, kKey, kFolder, kBank, kKind, kEffect };
     // What an entry of the tree plays.
     enum class Plays { Nothing, Event, Definition, Segment, Sample };
     QTreeWidgetItem* entry(QTreeWidgetItem* parent, const QString& text, const lu::assets::FmodNode* node = nullptr,
@@ -55,6 +73,22 @@ private:
     void addCategory(QTreeWidgetItem* parent, const lu::assets::FmodNode& node);
     void addMusic(const lu::assets::FmodNode& node);
     void fill();
+    void rebuild();
+    void offer(QTreeWidget* tree, const QPoint& at);
+    void attempt(const std::function<void()>& run);
+    QList<Action> projectActions(const QTreeWidgetItem* item);
+    QList<Action> partActions(const FmodPlace& place, const QString& kind, int effect);
+    void editCurve(const FmodPlace& place, int effect);
+    QList<int> selectedEvents() const;
+    void chooseCategory(const QList<int>& events);
+    void editUserProperties(const FmodPlace& place);
+    void addSound(const std::string& bank);
+    void addBank();
+    // The file to read for a bank: this one, or one made of it. Empty: the user does not want to.
+    QString encoded(const QString& file, const std::string& bank, std::unique_ptr<QTemporaryFile>& made);
+    QStringList groupPaths() const;
+    QStringList definitionPaths() const;
+    int chooseDefinition(const QString& title, int now = -1);
     void search(const QString& text);
     void show(QTreeWidgetItem* item);
     std::shared_ptr<const EventPlan> plan(Sounds sounds);
@@ -94,9 +128,10 @@ private:
     QWidget* sampleButtons_;
     QPushButton* replace_;
     QPushButton* export_;
+    QPushButton* edit_;
     QList<QPair<QTreeWidgetItem*, std::string>> banks_;
     bool allBanks_ = false, refreshing_ = false;
-    int categories_ = 0;
+    int categories_ = 0, groups_ = 0, structure_ = 0;
     QTimer refresh_;
     std::vector<Slider> sliders_;
     std::shared_ptr<const EventPlan> shown_;

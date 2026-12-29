@@ -1,11 +1,16 @@
 // Tests of creating, moving and deleting objects of FMOD projects in the LU Audio Editor.
 
+#include "fmod_changes.h"
+#include "fmod_dialogs.h"
 #include "fmod_edit_fixtures.h"
 #include "fmod_objects.h"
 #include "sound_encoder.h"
 
 #include "fmod/fev/fev_edit.h"
 
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QTimer>
 #include <QUndoStack>
 
 #include <set>
@@ -446,4 +451,353 @@ TEST(SoundEncoder, EncodesWithFfmpeg) {
     EXPECT_EQ(usualEncoding(std::vector<FsbSampleHeader>{fsb_new_sample("n.wav", sound)}), s);
     put(dir.filePath("bad.wav"), "nothing");
     EXPECT_THROW(encodeMpeg(ffmpeg, dir.filePath("bad.wav"), s), std::runtime_error);
+}
+
+namespace {
+
+QStringList said(const ProjectChanges& c, bool minor = false) {
+    QStringList out;
+    for (const auto& o : c.objects) out << wordFor(o.type) + " " + o.kind + " " + o.object + (o.before.isEmpty() ? "" : " from " + o.before);
+    for (const auto& s : c.settings)
+        if (s.minor == minor) out << s.object + ": " + s.setting + " " + s.before + " > " + s.after;
+    return out;
+}
+
+} // namespace
+
+TEST_F(Create, ListsWhatBecameOfEachObject) {
+    const auto list = [&](bool minor = false) { return said(projectChanges(doc->savedProject(), doc->fev()), minor); };
+    const auto undo = [&] { while (doc->undoStack().canUndo()) doc->undoStack().undo(); };
+    EXPECT_TRUE(list().isEmpty());
+    renameEvent(*doc, 1, "Buzz");
+    EXPECT_EQ(list(), QStringList{"renamed event Root/Effects/Buzz from Hum"});
+    ASSERT_EQ(doc->set({event(1)}, setting("event", "volume"), 0.5), "");
+    EXPECT_EQ(list(), (QStringList{"renamed event Root/Effects/Buzz from Hum", "Root/Effects/Buzz: Volume 0 dB > -6.0206 dB"}));
+    undo();
+    renameGroup(*doc, 1, "FX");
+    EXPECT_EQ(list(), QStringList{"renamed event group Root/FX from Effects"});
+    createGroup(*doc, 0, "New");
+    moveEvents(*doc, {0}, 2);
+    EXPECT_EQ(list(), (QStringList{"renamed event group Root/FX from Effects", "created event group Root/New", "moved event Root/New/Bang from Root/Effects/Bang"})) << list().join("\n").toStdString();
+    undo();
+    moveGroup(*doc, 1, -1);
+    EXPECT_EQ(list(), QStringList{"moved event group Effects from Root/Effects"});
+    undo();
+    moveBy(*doc, event(0), {}, -1, 1);
+    EXPECT_EQ(list(), QStringList{"moved event Root/Effects"});
+    undo();
+    // Definitions: the events that play them are not in the list for it.
+    renameDefinition(*doc, 0, "/b/Flat");
+    EXPECT_EQ(list(), QStringList{"moved sound definition /b/Flat from /a/Flat"});
+    ASSERT_EQ(doc->set({definition(1)}, setting("sound definition", "volume"), 0.5), "");
+    EXPECT_EQ(list().size(), 2) << list().join("\n").toStdString();
+    undo();
+    renameDefinition(*doc, 2, "/Sound");
+    createDefinition(*doc, "/Tone", {});
+    // Its name is another one's now: told as it is in the file.
+    EXPECT_FALSE(list().isEmpty());
+    undo();
+    deleteDefinitions(*doc, {0});
+    EXPECT_EQ(list(), (QStringList{"deleted sound definition /a/Flat", "deleted sound Root/Effects/Bang / layer 1 / sound /a/Flat"})) << list().join("\n").toStdString();
+    undo();
+    // Layers and parameters.
+    createLayer(*doc, 1);
+    createSound(*doc, 1, 1, 0);
+    EXPECT_EQ(list(), QStringList{"created layer Root/Effects/Hum / layer 2"});
+    moveBy(*doc, {FmodPlace::Event, 1, 1}, "layer", -1, -1);
+    EXPECT_EQ(list(), QStringList{"created layer Root/Effects/Hum / layer 1"});
+    renameParameter(*doc, 1, 0, "far");
+    EXPECT_TRUE(list().contains("renamed parameter Root/Effects/Hum / parameter far from (distance)")) << list().join("\n").toStdString();
+    undo();
+    deleteEffect(*doc, 1, 0, 1);
+    EXPECT_EQ(list().size(), 1) << list().join("\n").toStdString();
+    EXPECT_TRUE(list()[0].startsWith("deleted effect ")) << list()[0].toStdString();
+    undo();
+    // Categories.
+    createCategory(*doc, 1, "Sub");
+    setCategory(*doc, {1}, 2);
+    EXPECT_EQ(list(), (QStringList{"created category SFX/Sub", "Root/Effects/Hum: category SFX > SFX/Sub"})) << list().join("\n").toStdString();
+    undo();
+    renameCategory(*doc, 1, "Sounds");
+    EXPECT_EQ(list(), QStringList{"renamed category Sounds from SFX"});
+    undo();
+    // A sound before others gives them other numbers.
+    addSound(*doc, planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "Loud.wav"), {});
+    EXPECT_TRUE(list().isEmpty()) << list().join("\n").toStdString();
+    EXPECT_EQ(list(true).size(), 3) << list(true).join("\n").toStdString();  // Quiet, Tone, and the bank's checksum
+    addSound(*doc, planBank(*doc, "Extra", FevBankLoadMode::LOAD_INTO_MEMORY, TEST_DATA "/tone.mp2"), "/Extra");
+    EXPECT_EQ(list(), (QStringList{"created sound definition /Extra", "created bank Extra"})) << list().join("\n").toStdString();
+}
+
+TEST_F(Create, TheReviewShowsObjectsFirst) {
+    renameEvent(*doc, 0, "Bing");
+    createEvent(*doc, 1, "More", 1);
+    deleteEvents(*doc, {1});
+    addSound(*doc, planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "Loud.wav"), "/Loud");
+    QStringList groups;
+    QTimer::singleShot(0, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        ASSERT_TRUE(dialog);
+        auto* t = dialog->findChild<QTreeWidget*>("Changes");
+        for (int i = 0; i < t->topLevelItemCount(); ++i) groups << t->topLevelItem(i)->text(0) + (t->topLevelItem(i)->isExpanded() ? "" : " closed");
+        dialog->reject();
+    });
+    bool all = false;
+    EXPECT_FALSE(askReview(nullptr, *doc, doc->path(), all));
+    EXPECT_EQ(groups.mid(0, 4), (QStringList{"Files (2)", "Created (3)", "Deleted (1)", "Renamed (1)"}).replaceInStrings("Files (2)", "Files")) << groups.join("; ").toStdString();
+    for (const auto& g : groups.mid(4)) EXPECT_TRUE(g.startsWith("Minor") && g.endsWith("closed")) << g.toStdString();
+}
+
+namespace {
+
+class CreateWindow : public EditWindow {
+protected:
+    void SetUp() override {
+        EditWindow::SetUp();
+        auto* v = view();
+        v->askName = [this](const QString&, const QString&, const QString& now, const QString&) { offered = now; return name; };
+        v->askChoice = [this](const QString&, const QString&, const QStringList& l, int) { list = l; return int(l.indexOf(choice)); };
+        v->askWarning = [this](const QString&, const QString& text, const QStringList& l, const QString&) { warning = text; list = l; return yes; };
+    }
+    // Runs the entry of the menu of an object. False if it is not there, or grey.
+    bool run(QTreeWidgetItem* of, const QString& text) {
+        for (const auto& a : view()->actions(of))
+            if (a.text == text && a.enabled) {
+                a.run();
+                QApplication::processEvents();
+                return true;
+            }
+        return false;
+    }
+    bool run(const QString& top, const QString& object, const QString& text) {
+        auto* i = item(top, object);
+        if (!i) return false;
+        view()->tree()->setCurrentItem(i, 0, QItemSelectionModel::ClearAndSelect);
+        return run(i, text);
+    }
+    QString current() { return view()->tree()->currentItem() ? view()->tree()->currentItem()->text(0) : QString(); }
+
+    std::optional<QString> name;
+    QString offered, choice, warning;
+    QStringList list;
+    bool yes = true;
+};
+
+} // namespace
+
+TEST_F(CreateWindow, EventsFromTheMenu) {
+    name = "Boom";
+    choice = "/a/Both";
+    ASSERT_TRUE(run("Events", "Effects", "New simple event…"));
+    EXPECT_EQ(current(), "Boom");
+    EXPECT_TRUE(item("Events (3)", "Boom"));
+    EXPECT_EQ(property("Sound: /a/Both")->data(0, Qt::DisplayRole).toString(), "Sound: /a/Both");
+    name = "Boom 1";
+    ASSERT_TRUE(run("Events", "Boom", "Rename…"));
+    EXPECT_EQ(offered, "Boom");
+    EXPECT_EQ(current(), "Boom 1");
+    ASSERT_TRUE(run("Events", "Boom 1", "Duplicate"));
+    EXPECT_EQ(current(), "Boom 2");
+    ASSERT_TRUE(run("Events", "Boom 2", "Move up"));
+    choice = "SFX";
+    ASSERT_TRUE(run("Events", "Boom 2", "Category…"));
+    EXPECT_EQ(property("Category")->text(1), "SFX");
+    yes = false;
+    ASSERT_TRUE(run("Events", "Boom 2", "Delete…"));
+    EXPECT_EQ(list, QStringList{"Root/Effects/Boom 2"});
+    EXPECT_TRUE(item("Events", "Boom 2"));
+    yes = true;
+    ASSERT_TRUE(run("Events", "Boom 2", "Delete…"));
+    EXPECT_FALSE(item("Events", "Boom 2"));
+    EXPECT_EQ(current(), "Effects");
+    // The same name twice is refused with a reason.
+    name = "Bang";
+    ASSERT_TRUE(run("Events", "Boom 1", "Rename…"));
+    EXPECT_EQ(errors.size(), 1);
+    // Cancelled questions do nothing.
+    const int steps = document().undoStack().index();
+    name.reset();
+    choice = "nothing";
+    for (const char* a : {"Rename…", "Move to…", "Category…", "New parameter…"}) ASSERT_TRUE(run("Events", "Bang", a)) << a;
+    EXPECT_EQ(document().undoStack().index(), steps);
+    while (document().undoStack().canUndo()) document().undoStack().undo();
+    QApplication::processEvents();
+    EXPECT_EQ(document().bytes(), original);
+    EXPECT_TRUE(item("Events (2)", "Bang"));
+}
+
+TEST_F(CreateWindow, TheTreeStaysAsItWas) {
+    item("Sound definitions", "a")->setExpanded(true);
+    item("Events", "Effects")->setExpanded(false);
+    view()->tree()->setCurrentItem(item("Sound definitions", "Both"));
+    renameEvent(document(), 0, "Bing");
+    QApplication::processEvents();
+    EXPECT_TRUE(item("Sound definitions", "a")->isExpanded());
+    // The event is shown, though its group was closed.
+    EXPECT_EQ(current(), "Bing");
+    document().undoStack().undo();
+    QApplication::processEvents();
+    EXPECT_EQ(current(), "Bang");
+}
+
+TEST_F(CreateWindow, PartsFromTheMenu) {
+    view()->tree()->setCurrentItem(item("Events", "Hum"));
+    ASSERT_TRUE(run(item("Events", "Hum"), "New layer"));
+    choice = "/a/Flat";
+    ASSERT_TRUE(run(property("Layer 2"), "Add sound…"));
+    ASSERT_TRUE(property("Sound: /a/Flat"));
+    choice = "Pan";
+    ASSERT_TRUE(run(property("Layer 2"), "Add effect…"));
+    auto* effect = property("Effect: Pan");
+    ASSERT_TRUE(effect);
+    CurveQuestion asked;
+    view()->askCurve = [&](const CurveQuestion& q) {
+        asked = q;
+        auto p = q.points;
+        p.push_back({1, 0.25f, FevCurveShape::LINEAR});
+        return std::optional(p);
+    };
+    // A setting inside it belongs to it.
+    ASSERT_TRUE(run(effect->child(0), "Edit curve…"));
+    EXPECT_EQ(asked.title, "Pan");
+    EXPECT_EQ(asked.parameter, "0 to 1 is (distance) from 0 to 50");
+    const auto layers = [&]() -> const std::vector<FevLayer>& { return document().fev().event_groups[0].subgroups[0].events[1].layers; };
+    EXPECT_EQ(layers()[1].effect_envelopes[0].points.size(), 2u);
+    ASSERT_TRUE(run(property("Effect: Pan"), "Mute"));
+    EXPECT_TRUE(layers()[1].effect_envelopes[0].envelope_flags & 1);
+    ASSERT_TRUE(run(property("Effect: Pan"), "Delete effect"));
+    choice = "Layer 1";
+    ASSERT_TRUE(run(property("Sound: /a/Flat"), "Move to layer…"));
+    EXPECT_EQ(layers()[0].sound_instances.size(), 2u);
+    ASSERT_TRUE(run(property("Layer 2"), "Delete layer"));
+    EXPECT_EQ(layers().size(), 1u);
+    EXPECT_FALSE(run(property("Layer 1"), "Delete layer"));
+    // A parameter in use says for what.
+    ASSERT_TRUE(run(property("Parameter: (distance)"), "Delete parameter"));
+    EXPECT_EQ(list.size(), 3);
+    EXPECT_TRUE(document().fev().event_groups[0].subgroups[0].events[1].parameters.empty());
+}
+
+TEST_F(CreateWindow, DefinitionsAndSoundsFromTheMenu) {
+    name = "/a/Third";
+    ASSERT_TRUE(run("Sound definitions", "a", "New sound definition…"));
+    EXPECT_EQ(current(), "Third");
+    choice = "Test_Bank / Tone";
+    ASSERT_TRUE(run("Sound definitions", "Third", "Add waveform…"));
+    EXPECT_EQ(current(), "Tone.wav");
+    ASSERT_TRUE(run("Sound definitions", "Third", "Add silence"));
+    ASSERT_TRUE(run("Sound definitions", "Flat", "Delete…"));
+    EXPECT_EQ(list, QStringList{"Event Root/Effects/Bang"});
+    name = "/b";
+    ASSERT_TRUE(run("Sound definitions", "a", "Rename folder…"));
+    EXPECT_TRUE(item("Sound definitions", "b"));
+    EXPECT_FALSE(item("Sound definitions", "a"));
+
+    view()->askSound = [] { return QString(TEST_DATA "/tone.mp2"); };
+    view()->askAddition = [&](const SoundAddition& a, QString& definition) { offered = a.name; definition = "/b/tone"; return true; };
+    // "Tone" is there already.
+    ASSERT_TRUE(run("Banks", "Test_Bank (3)", "Add sound…"));
+    EXPECT_EQ(errors.size(), 1);
+    ASSERT_TRUE(QFile::copy(TEST_DATA "/tone.mp2", sounds.filePath("Hey.mp2")));
+    view()->askSound = [this] { return sounds.filePath("Hey.mp2"); };
+    ASSERT_TRUE(run("Banks", "Test_Bank (3)", "Add sound…"));
+    EXPECT_EQ(offered, "Hey");
+    EXPECT_TRUE(item("Banks", "Test_Bank (4) *"));
+    EXPECT_EQ(current(), "tone");
+    EXPECT_FALSE(run("Banks", "nothing", "x"));
+    ASSERT_TRUE(run("Banks", "Hey", "Delete sound"));
+    EXPECT_TRUE(errors.last().contains("/b/tone")) << errors.last().toStdString();
+    view()->askBank = [](BankQuestion& b) { b.name = "More"; return true; };
+    view()->askAddition = [](const SoundAddition&, QString& definition) { definition.clear(); return true; };
+    ASSERT_TRUE(run(item("Banks", "Banks (1)"), "New bank…"));
+    EXPECT_TRUE(item("Banks", "More (1) *"));
+    EXPECT_TRUE(w->save());
+    EXPECT_TRUE(files().contains("More.fsb"));
+    QApplication::processEvents();
+    EXPECT_TRUE(item("Banks", "More (1)"));
+}
+
+TEST_F(CreateWindow, EncodesOnlyWhereItHelps) {
+    view()->ffmpeg = findFfmpeg();
+    if (view()->ffmpeg.isEmpty()) GTEST_SKIP() << "ffmpeg is not installed";
+    int asked = 0;
+    view()->askEncoding = [&](const QString&, const QString&, MpegSettings& s) { ++asked; EXPECT_EQ(s.rate, 22050); return Encode::Mpeg; };
+    view()->askSound = [&] { return sound("Long.wav", wavFile(noise(20000))); };
+    view()->askAddition = [&](const SoundAddition& a, QString&) { EXPECT_FALSE(a.wholeBank); return true; };
+    ASSERT_TRUE(run("Banks", "Test_Bank (3)", "Add sound…"));
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(std::get<FevWavetableParams>(document().fev().sound_definitions.back().waveforms[0].params).filename, "sounds/Long.wav");
+    // The same for another sound in place of one.
+    view()->askSwap = [&](const SoundSwap& s) { EXPECT_EQ(s.file, "Long.wav"); EXPECT_EQ(s.sound.mpeg_layer, 2); return true; };
+    view()->tree()->setCurrentItem(item("Banks", "Quiet"));
+    view()->replaceSound();
+    EXPECT_EQ(asked, 2);
+    // An .mp2 file goes in as it is.
+    ASSERT_TRUE(QFile::copy(TEST_DATA "/tone.mp2", sounds.filePath("Hey.mp2")));
+    view()->askSound = [this] { return sounds.filePath("Hey.mp2"); };
+    QApplication::processEvents();
+    ASSERT_TRUE(run("Banks", "Test_Bank (4) *", "Add sound…"));
+    EXPECT_EQ(asked, 2);
+    EXPECT_TRUE(errors.isEmpty()) << errors.join("; ").toStdString();
+}
+
+TEST(CurveEditor, PointsStayInOrder) {
+    CurveEditor c;
+    int edits = 0;
+    QObject::connect(&c, &CurveEditor::edited, [&] { ++edits; });
+    c.setPoints({{0, 1, FevCurveShape::LINEAR}, {1, 0, FevCurveShape::FLAT_ENDED}});
+    c.add(0.5, 0.25);
+    EXPECT_EQ(c.selected(), 1);
+    EXPECT_EQ(c.points()[1].curve_shape, FevCurveShape::LINEAR);
+    c.move(1, 2, -1);  // not past the next one
+    EXPECT_EQ(c.points()[1].position, 1);
+    EXPECT_EQ(c.points()[1].value, 0);
+    c.move(0, 0.5, 0.5);
+    EXPECT_EQ(c.points()[0].position, 0);
+    c.remove(0);
+    EXPECT_EQ(c.points().size(), 3u);
+    c.remove(2);
+    EXPECT_EQ(c.points().size(), 2u);
+    EXPECT_EQ(edits, 4);
+}
+
+TEST_F(CreateWindow, DialogsOpen) {
+    auto answer = [](bool ok) {
+        QTimer::singleShot(0, [ok] {
+            auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            ASSERT_TRUE(d);
+            ok ? d->accept() : d->reject();
+        });
+    };
+    answer(true);
+    EXPECT_EQ(askName(nullptr, "T", "Name", "x", "note"), QString("x"));
+    answer(false);
+    EXPECT_FALSE(askName(nullptr, "T", "Name", "x", {}));
+    answer(true);
+    EXPECT_EQ(askChoice(nullptr, "T", "Of", {"a", "b"}, 1), 1);
+    answer(true);
+    EXPECT_TRUE(askWarning(nullptr, "T", "Text", {"a"}, "Delete"));
+    CurveQuestion q{"Volume", "Value", "x", {{0, 0.123456f, FevCurveShape::LINEAR}, {0.333333f, 1, FevCurveShape::LOG}}};
+    answer(true);
+    const auto points = askCurve(nullptr, q);
+    ASSERT_TRUE(points);
+    EXPECT_EQ((*points)[0].value, q.points[0].value);  // opened and left alone
+    EXPECT_EQ((*points)[1].position, q.points[1].position);
+    MpegSettings s{160, 44100, 2};
+    answer(true);
+    EXPECT_EQ(askEncoding(nullptr, "a.wav", "B", s), Encode::Mpeg);
+    EXPECT_EQ(s, (MpegSettings{160, 44100, 2}));
+    BankQuestion b{"B"};
+    answer(true);
+    EXPECT_TRUE(askBank(nullptr, b));
+    QString definition = "/x";
+    answer(true);
+    EXPECT_TRUE(askAddition(nullptr, planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "Hey.wav"), definition));
+    EXPECT_EQ(definition, "/x");
+    const std::vector<FevUserProperty> properties{{"n", FevUserPropertyType::INTEGER, uint32_t(-3)}, {"s", FevUserPropertyType::STRING, std::string("t")}};
+    QTimer::singleShot(0, [] { QApplication::activeModalWidget()->findChild<QDialogButtonBox*>()->accepted(); });
+    const auto again = askUserProperties(nullptr, "P", properties);
+    ASSERT_TRUE(again);
+    EXPECT_EQ(std::get<uint32_t>((*again)[0].value), uint32_t(-3));
+    EXPECT_EQ(std::get<std::string>((*again)[1].value), "t");
 }

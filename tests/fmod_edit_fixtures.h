@@ -96,6 +96,7 @@ protected:
         w->showError = [this](const QString& t) { errors << t; };
         w->show();
         w->open(dir.filePath("Test.fev"));
+        view()->ffmpeg.clear();  // whether it is installed makes no difference
         view()->askReview = [this](const QString&, bool&) { ++reviews; return review; };
     }
     FmodView* view() { return static_cast<FmodView*>(w->view()); }

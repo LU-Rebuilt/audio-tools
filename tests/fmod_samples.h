@@ -119,6 +119,7 @@ inline FevEvent event(const char* name, FevEventType type = FevEventType::COMPLE
     FevEvent e;
     e.name = name;
     e.event_type = type;
+    for (size_t i = 0; i < sizeof e.guid && name[i]; ++i) e.guid[i] = uint8_t(name[i]);
     e.volume = 1;
     e.spawn_intensity = 1;
     e.threed_min_distance = 10;

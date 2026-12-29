@@ -1,5 +1,6 @@
 #include "fmod_dialogs.h"
 
+#include "fmod_changes.h"
 #include "fmod_properties.h"
 
 #include <QCheckBox>
@@ -90,7 +91,7 @@ bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allB
         qDeleteAll(files->takeChildren());
         bool over = false, copies = false;
         for (const auto& f : doc.filesToSave(to, allBanks)) {
-            const bool changed = f.bank.empty() || !doc.banks().changed(f.bank).empty();
+            const bool changed = f.bank.empty() || doc.banks().isChanged(f.bank);
             new QTreeWidgetItem(files, {QFileInfo(f.to).fileName(), f.exists ? "overwritten" : changed ? "new" : "copied",
                                         f.backup.isEmpty() ? QString() : "kept as " + QFileInfo(f.backup).fileName()});
             over |= f.exists;
@@ -109,8 +110,35 @@ bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allB
         files->setExpanded(true);
     };
 
+    const ProjectChanges changes = doc.projectChanged() ? projectChanges(doc.savedProject(), doc.fev()) : ProjectChanges{};
     QList<ShownChange> main, minor;
-    for (const auto& c : shownChanges(doc.changes())) (c.minor ? minor : main).append(c);
+    for (const auto& c : changes.settings) (c.minor ? minor : main).append(c);
+    for (const auto type : {ObjectChange::Created, ObjectChange::Deleted, ObjectChange::Renamed, ObjectChange::Moved}) {
+        QTreeWidgetItem* g = nullptr;
+        int count = 0;
+        auto add = [&](const QStringList& columns) {
+            if (!g) g = group(tree, {});
+            auto* item = new QTreeWidgetItem(g, columns);
+            for (int i = 0; i < 4; ++i) item->setToolTip(i, item->text(i));
+            ++count;
+        };
+        for (const auto& c : changes.objects)
+            if (c.type == type) add({c.object, c.kind, c.before, c.after});
+        // The sounds in the banks belong to them.
+        for (const auto& b : doc.fev().banks) {
+            if (type == ObjectChange::Created)
+                for (const uint32_t i : doc.banks().added(b.name)) {
+                    const auto h = doc.banks().current(b.name, i).header;
+                    add({QString::fromStdString(b.name + " / " + h.name), "sound in a bank", {}, describeSample(h)});
+                }
+            if (type == ObjectChange::Deleted)
+                for (const auto& s : doc.banks().removed(b.name)) add({QString::fromStdString(b.name + " / " + s.header.name), "sound in a bank", describeSample(s.header), {}});
+        }
+        if (!g) continue;
+        const QString word = wordFor(type);
+        g->setText(0, QString("%1 (%2)").arg(word.left(1).toUpper() + word.mid(1)).arg(count));
+        g->setExpanded(true);
+    }
     auto list = [&](const QString& title, const QList<ShownChange>& changes, bool open) {
         if (changes.isEmpty()) return;
         auto* g = group(tree, QString("%1 (%2)").arg(title).arg(changes.size()), open);
@@ -137,6 +165,8 @@ bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allB
     sounds("Sounds (%1)", false);
     sounds("Minor: the same sounds, stored as PCM like the new one (%1)", true);
     list("Minor: the same changes as the file stores them", minor, false);
+    // What follows from new names and places is in here, line by line.
+    if (!changes.objects.isEmpty()) list("Minor: everything that differs between the two files", shownChanges(doc.changes()), false);
     column->addWidget(tree, 1);
 
     auto* all = new QCheckBox("Copy the banks that did not change into the folder too");

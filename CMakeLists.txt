@@ -88,7 +88,10 @@ if(AUDIO_TOOLS_BUILD_APP)
             src/audio_editor/sound_encoder.cpp src/audio_editor/sound_encoder.h
             src/audio_editor/fmod_settings.cpp src/audio_editor/fmod_settings.h
             src/audio_editor/fmod_properties.cpp src/audio_editor/fmod_properties.h
+            src/audio_editor/fmod_changes.cpp src/audio_editor/fmod_changes.h
             src/audio_editor/fmod_dialogs.cpp src/audio_editor/fmod_dialogs.h
+            src/audio_editor/fmod_questions.cpp src/audio_editor/fmod_questions.h
+            src/audio_editor/fmod_actions.cpp
             src/audio_editor/fmod_view.cpp src/audio_editor/fmod_view.h
             src/audio_editor/seq_list.cpp src/audio_editor/seq_list.h
             src/audio_editor/main_window.cpp src/audio_editor/main_window.h)
