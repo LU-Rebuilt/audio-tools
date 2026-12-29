@@ -24,7 +24,7 @@ namespace audio_editor {
 struct BankSound {
     std::shared_ptr<const Pcm> pcm;        // as long as the bank has it
     bool mono = false;                     // then both sides of it are the same
-    size_t end = 0;                        // frames of the source file: a one-shot stops there
+    size_t end = 0;                        // frames of the source file; the bank may have more, which an event plays too
     size_t loopStart = 0, loopEnd = 0;     // frames; the end is the first one after the loop
     QString name;
 };

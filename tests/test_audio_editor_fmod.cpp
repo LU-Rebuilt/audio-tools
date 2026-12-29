@@ -137,6 +137,28 @@ TEST_F(Fmod, SimpleEventPlaysOnceWithItsCategorysVolume) {
     EXPECT_FALSE(p->playing());
 }
 
+// A short sound can lie wholly behind the length of its source file, because MPEG adds a start to it.
+TEST_F(Fmod, OneshotPlaysAllThatTheBankHas) {
+    auto late = std::make_shared<BankSound>();
+    auto pcm = std::make_shared<Pcm>();
+    pcm->rate = 8000;
+    pcm->samples.assign(1152 * 2, 0.0f);
+    std::fill(pcm->samples.begin() + 300 * 2, pcm->samples.end(), 0.5f);
+    late->pcm = pcm;
+    late->name = "Late";
+    late->end = 200;
+    auto changed = std::make_shared<EventPlan>(*planEvent(*doc, ev(0)));
+    changed->layers.at(0).sounds.at(0).choices.at(0).sound = late;
+    EventPlayback p(changed, lists, 8000, half());
+    const auto a = take(p, 1100);
+    EXPECT_EQ(a[250], 0.0f);
+    EXPECT_NEAR(a[400], 0.25f, 1e-4);
+    EXPECT_NEAR(a[1090], 0.25f, 1e-4);
+    EXPECT_TRUE(p.playing());
+    take(p, 200);
+    EXPECT_FALSE(p.playing());
+}
+
 TEST_F(Fmod, LoopFollowsTheDistanceAndFadesOut) {
     auto p = playback(ev(1));
     EXPECT_DOUBLE_EQ(plan->farthest, 50);

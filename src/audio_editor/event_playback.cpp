@@ -246,11 +246,11 @@ EventPlayback::Voice EventPlayback::newVoice(const EventLayer& layer, const Even
     if (c && c->sound) {
         v.sound = c->sound.get();
         v.name = v.sound->name;
-        if (!layer.startAt.empty() && v.sound->end > 0) {
+        if (!layer.startAt.empty() && v.sound->pcm->frames() > 0) {
             // In whole milliseconds. What is beyond the end counts from the start again.
             static const FevEffectCurve& seconds = timeOffset();
             const double ms = std::round(seconds.shown(valueOf(layer.startAt, 0), 0) * 1000);
-            v.position = std::fmod(std::floor(ms * v.sound->pcm->rate / 1000), double(v.sound->end));
+            v.position = std::fmod(std::floor(ms * v.sound->pcm->rate / 1000), double(v.sound->pcm->frames()));
         }
     } else if (c && c->tone >= 0) {
         v.tone.emplace(uint32_t(c->tone), kToneRate);
@@ -294,7 +294,7 @@ void EventPlayback::play(Voice& v, float* out, size_t frames, const Sides& gain,
             x[0] = x[1] = (v.last + (double(v.next) - v.last) * v.position) * v.end * std::min(double(v.begun++) / kToneStart, 1.0);
         } else {
             const Pcm& pcm = *v.sound->pcm;
-            const size_t end = v.loop ? v.sound->loopEnd : v.sound->end;
+            const size_t end = v.loop ? v.sound->loopEnd : v.sound->pcm->frames();  // all the bank has, also what MPEG adds behind the source
             if (v.position >= double(end)) {
                 if (!v.loop) { v.done = true; return; }
                 v.position = double(v.sound->loopStart) + std::fmod(v.position - double(end), double(v.sound->loopEnd - v.sound->loopStart));
