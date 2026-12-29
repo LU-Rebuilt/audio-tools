@@ -23,6 +23,10 @@ FevSoundDefinitionConfig& config(const FmodObject& o) { return *o.config; }
 FevWaveform& waveform(const FmodObject& o) { return o.definition->waveforms.at(size_t(o.part)); }
 FevEventParameter& parameter(const FmodObject& o) { return o.event->parameters.at(size_t(o.part)); }
 FevLayer& layer(const FmodObject& o) { return o.event->layers.at(size_t(o.part)); }
+FevMdSett& music(const FmodObject& o) { return o.music->settings; }
+FevMdThmd& theme(const FmodObject& o) { return o.theme->thmd; }
+FevMdSgmd& segment(const FmodObject& o) { return o.segment->sgmd; }
+FdpMusicSegment& playlist(const FmodObject& o) { return *o.segment; }
 FevSoundInstance& sound(const FmodObject& o) { return layer(o).sound_instances.at(size_t(o.sound)); }
 
 struct Builder {
@@ -209,10 +213,35 @@ QList<Setting> build() {
     b.value("waveform", "weight", "Weight", Unit::Text, 0, 10000, waveform, &FevWaveform::weight);
     b.add("waveform", "length (ms)", "Length", Unit::Ms);
     b.add("waveform", "frequency", "Frequency", Unit::Hertz);
-    b.add("theme", "timeout", "Timeout", Unit::Ms);
-    b.add("theme", "crossfade (ms)", "Crossfade length", Unit::Ms);
+
+    using H = FevMdThmd;
+    using G = FevMdSgmd;
+    b.value("interactive", "volume", "Volume", Unit::Gain, -60, 0, music, &FevMdSett::volume);
+    b.value("interactive", "reverb", "Reverb", Unit::Gain, -60, 0, music, &FevMdSett::reverb);
+    b.choice("theme", "playback", "Playback method", {{"sequenced", 0}, {"concurrent", 1}}, theme, &H::playback_method);
+    b.value("theme", "timeout", "Transition timeout", Unit::Ms, 0, kLong, theme, &H::transition_timeout);
+    b.choice("theme", "transition", "Default transition", {{"never", 0}, {"queued", 1}, {"crossfade", 2}}, theme, &H::default_transition);
+    b.value("theme", "crossfade (ms)", "Crossfade duration", Unit::Ms, 0, kLong, theme, &H::crossfade_duration);
+    b.choice("theme", "sync", "Quantization", {{"free", 0}, {"on bar", 1}, {"on beat", 2}}, theme, &H::quantization);
+    // The time signature is one text in fmod_tree().
+    b.value("segment", "beats", "Time signature: beats", Unit::Text, 1, 16, segment, &G::time_signature_beats);
+    b.choice("segment", "beat value", "Time signature: beat value", {{"1", 1}, {"2", 2}, {"4", 4}, {"8", 8}}, segment, &G::time_signature_beat_value);
+    b.add("segment", "time signature", "Time signature", Unit::Text);
+    b.value("segment", "tempo (BPM)", "Beats per minute", Unit::Text, 1, 999, segment, &G::beats_per_minute);
     b.add("segment", "length (seconds)", "Length", Unit::Seconds);
-    b.add("segment", "tempo (BPM)", "Beats per minute", Unit::Text);
+    b.add("segment", "step sequence", "Sync theme on beats", Unit::Text);
+    // Newer versions of FMOD have more of them, which this program shows but does not set.
+    b.choice("segment", "play mode", "Playlist behavior", {{"sequential", 0}, {"random", 1}, {"random, no repeat", 2}, {"shuffled", 3}}, playlist, &FdpMusicSegment::play_mode);
+    auto when = [&](const char* field, const char* name, uint32_t flag) {
+        Setting& s = b.add("link", field, name, Unit::Choice);
+        s.choices = yesNo();
+        s.get = [=](const FmodObject& o) { return (o.link->lnkd.transition_flags & flag) ? 1.0 : 0.0; };
+        s.set = [=](const FmodObject& o, double v) { auto& f = o.link->lnkd.transition_flags; f = v != 0 ? f | flag : f & ~flag; };
+        s.since = 0x3b0000;
+    };
+    when("at segment end", "At segment end", FEV_MUSIC_TRANSITION_AT_SEGMENT_END);
+    when("on bar", "On bar", FEV_MUSIC_TRANSITION_ON_BAR);
+    when("on beat", "On beat", FEV_MUSIC_TRANSITION_ON_BEAT);
     return b.list;
 }
 

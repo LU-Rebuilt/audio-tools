@@ -2,6 +2,7 @@
 
 #include "safe_files.h"
 
+#include "fmod/fdp/fdp_music_edit.h"
 #include "fmod/fev/fev_edit.h"
 #include "fmod/fev/fev_reader.h"
 #include "fmod/fev/fev_sample_use.h"
@@ -222,6 +223,8 @@ FmodObject FmodDocument::object(const FmodPlace& p) const {
     const size_t i = size_t(p.index);
     switch (p.kind) {
     case FmodPlace::Nothing: case FmodPlace::Group: case FmodPlace::Bank: break;
+    case FmodPlace::Music: case FmodPlace::Cue: case FmodPlace::Theme: case FmodPlace::Segment: case FmodPlace::Link:
+    case FmodPlace::MusicParameter: case FmodPlace::Timeline: return object(p, const_cast<FdpMusic&>(music_));
     case FmodPlace::Event: o.event = events_.at(i); break;
     case FmodPlace::Category: o.category = categories_.at(i); break;
     case FmodPlace::Definition: {
@@ -232,6 +235,22 @@ FmodObject FmodDocument::object(const FmodPlace& p) const {
     }
     }
     return o;
+}
+
+FmodObject FmodDocument::object(const FmodPlace& p, FdpMusic& music) {
+    FmodObject o;
+    const auto id = uint32_t(p.index);
+    if (p.kind == FmodPlace::Music) o.music = &music;
+    if (p.kind == FmodPlace::Theme) o.theme = fdp_theme(music, id);
+    if (p.kind == FmodPlace::Segment) o.segment = fdp_segment(music, id);
+    if (p.kind == FmodPlace::Link) o.link = fdp_link(music, id);
+    return o;
+}
+
+float FmodDocument::segmentLength(const FdpMusicSegment& s) {
+    double longest = 0;
+    for (const auto& f : s.samples) longest = std::max(longest, seconds(banks_.sample(f.bank_name, f.index).header));
+    return float(fdp_segment_seconds(longest, double(s.sgmd.beats_per_minute), false));
 }
 
 namespace {
@@ -246,6 +265,10 @@ bool fits(const Setting& s, const FmodPlace& p, const FmodObject& o) {
     if (s.kind == "category") return o.category;
     if (s.kind == "sound definition") return o.config;
     if (s.kind == "waveform") return o.definition && below(p.part, o.definition->waveforms.size());
+    if (s.kind == "interactive") return o.music && o.music->has_settings;
+    if (s.kind == "theme") return o.theme;
+    if (s.kind == "segment") return o.segment;
+    if (s.kind == "link") return o.link;
     return false;
 }
 
@@ -266,6 +289,7 @@ std::optional<double> FmodDocument::value(const FmodPlace& place, const Setting&
 
 QString FmodDocument::set(const QList<FmodPlace>& places, const Setting& s, double stored) {
     if (stored == 0) stored = 0;  // no negative zero
+    if (!places.isEmpty() && places[0].ofMusic()) return setMusic(places, s, stored);
     const bool playModes = s.kind == "sound definition" && s.field == "play mode";
     if (playModes && fev_.version >= 0x00410000) stored = fev_play_mode_to_v41(static_cast<FevPlayMode>(uint32_t(stored)));
     Pieces before, after;
@@ -343,6 +367,31 @@ QString FmodDocument::set(const QList<FmodPlace>& places, const Setting& s, doub
     }
     if (!wrong.isEmpty()) return wrong;
     if (after.events.empty() && after.categories.empty() && after.definitions.empty() && !after.configs) return {};
+    undoStack().push(new FmodEdit(this, s.name, std::move(before), std::move(after)));
+    return {};
+}
+
+QString FmodDocument::setMusic(const QList<FmodPlace>& places, const Setting& s, double stored) {
+    FdpMusic music = music_;
+    bool changed = false;
+    for (const auto& p : places) {
+        if (!value(p, s)) return "One of the selected objects does not have this setting.";
+        const FmodObject o = object(p, music);
+        const double was = s.get(o);
+        s.set(o, stored);
+        if (s.get(o) == was) continue;
+        changed = true;
+        if (s.kind != "segment" || s.field != "tempo (BPM)") continue;
+        try {
+            o.segment->sgmd.length_seconds = segmentLength(*o.segment);
+        } catch (const std::exception& e) {
+            return QString("The length of the segment follows from its files and its tempo. ") + e.what();
+        }
+    }
+    if (!changed) return {};
+    Pieces before, after;
+    before.music = fev_.music_data;
+    after.music = fdp_music_data(music);
     undoStack().push(new FmodEdit(this, s.name, std::move(before), std::move(after)));
     return {};
 }

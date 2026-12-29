@@ -388,9 +388,7 @@ std::shared_ptr<const EventPlan> planSegment(FmodDocument& doc, const FdpMusicSe
     }
     for (const auto& f : segment.samples) s.choices.push_back({findSound(doc, f.bank_name, f.index, 0, false, sounds, *plan), 1});
     plan->layers.emplace_back().sounds.push_back(std::move(s));
-    plan->notPlayed << "What comes after the segment: links, transitions and themes";
-    if (segment.sgmd.step_sequence) plan->notPlayed << "Step sequence";
-    if (doc.music().has_settings && doc.music().settings.volume != 1) plan->notPlayed << "The music's own volume";
+    if (doc.music().has_settings) plan->volume = double(doc.music().settings.volume);
     return plan;
 }
 

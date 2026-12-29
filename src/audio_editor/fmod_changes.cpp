@@ -196,6 +196,107 @@ void each(FmodNode& a, const FmodNode& b, const std::string& kind, const QString
     }
 }
 
+const FmodNode* childOf(const FmodNode& n, const std::string& kind, const std::string& key) {
+    for (const auto& c : n.children)
+        if (c.kind == kind && c.key == key) return &c;
+    return nullptr;
+}
+
+std::string valueOf(const FmodNode* n, const char* field) {
+    const auto* f = n ? fieldOf(*n, field) : nullptr;
+    return f ? f->value : std::string();
+}
+
+// Objects of the interactive music keep their number, so they are the same ones when that is the same.
+void musicChanges(const FevFile& was, const FevFile& is, ProjectChanges& out) {
+    const auto only = [](const FevFile& fev) {
+        FmodNode music{"interactive", "music", "music"};
+        for (auto& c : fmod_tree(fev).children)
+            if (c.kind == "interactive") music = c;
+        FmodNode root;
+        root.children.push_back(std::move(music));
+        return root;
+    };
+    const FmodNode before = only(was), after = only(is);
+    const FmodNode &a = before.children[0], &b = after.children[0];
+    const auto shorter = [](const QString& path) { return path == "interactive music" ? QString("Interactive music") : path.startsWith("interactive music / ") ? path.mid(20) : path; };
+    static const QStringList kinds = {"music parameter", "timeline", "segment", "theme", "scene", "link", "file", "cue"};
+    std::vector<FmodChange> settings;
+    for (auto& c : fmod_diff(before, after)) {
+        const QString path = shorter(text(c.object)), last = path.section(" / ", -1), around = path.contains(" / ") ? path.section(" / ", 0, -2) : QString();
+        QString kind;
+        for (const QString& k : kinds)
+            if (kind.isEmpty() && last.startsWith(k + " ")) kind = k;
+        const QString name = kind.isEmpty() ? last : last.mid(kind.size() + 1);
+        const bool added = c.type == FmodChange::Type::Added, gone = c.type == FmodChange::Type::Removed;
+        if (c.field == "name") {
+            out.objects.append({ObjectChange::Renamed, kind == "music parameter" ? "parameter of the music" : kind, text(c.after), text(c.before), text(c.after)});
+        } else if ((added || gone) && c.field.empty()) {
+            if (!around.startsWith("scene ")) {
+                out.objects.append({added ? ObjectChange::Created : ObjectChange::Deleted, kind == "file" ? "file of a segment" : kind == "music parameter" ? "parameter of the music" : kind,
+                                    kind == "file" ? around.mid(8) + " / " + name : name, {}, {}});
+                continue;
+            }
+            // Which theme a cue plays is kept in the scene.
+            const auto theme = [&](const FmodNode& music) {
+                for (const auto& s : music.children)
+                    if (s.kind == "scene")
+                        for (const auto& q : s.children)
+                            if (text(q.name) == name) return text(valueOf(&q, "plays theme"));
+                return QString("none");
+            };
+            const auto has = [&](const FmodNode& music) {
+                return std::any_of(music.children.begin(), music.children.end(), [&](const FmodNode& n) { return n.kind == "cue" && valueOf(&n, "name") == name.toStdString(); });
+            };
+            ShownChange s{"cue " + name, "Plays theme", theme(a), theme(b)};
+            s.minor = !has(a) || !has(b);
+            out.settings.append(s);
+        } else {
+            settings.push_back(std::move(c));
+        }
+    }
+    // A link's place changes too when one before it comes or goes.
+    std::map<std::string, std::vector<std::pair<int, std::string>>> then, now;
+    for (const auto& l : b.children) {
+        const auto* old = l.kind == "link" ? childOf(a, "link", l.key) : nullptr;
+        if (!old) continue;
+        then[valueOf(old, "from")].push_back({std::stoi(valueOf(old, "order")), l.key});
+        now[valueOf(&l, "from")].push_back({std::stoi(valueOf(&l, "order")), l.key});
+    }
+    const auto order = [](auto& all) {
+        std::map<std::string, int> places;
+        for (auto& [from, list] : all) {
+            std::sort(list.begin(), list.end());
+            for (size_t i = 0; i < list.size(); ++i) places[list[i].second] = int(i);
+        }
+        return places;
+    };
+    const auto placeThen = order(then), placeNow = order(now);
+    std::map<QString, bool> stays;
+    for (const auto& l : b.children)
+        if (l.kind == "link" && placeNow.count(l.key)) stays["link " + text(l.name)] = placeThen.at(l.key) == placeNow.at(l.key);
+    for (auto& s : shownChanges(settings)) {
+        s.object = shorter(s.object);
+        if (s.object.startsWith("scene ") && s.object.contains(" / cue ")) s.object = s.object.section(" / ", 1);
+        if (s.setting.startsWith("order of cue")) {
+            // They are sorted by name, so it only follows.
+            const auto names = [](const FmodNode& music) {
+                QStringList l;
+                for (const auto& n : music.children)
+                    if (n.kind == "cue") l << text(n.name);
+                return l.join("; ");
+            };
+            s.before = names(a);
+            s.after = names(b);
+            s.minor = true;
+        }
+        if (s.setting == "order" && stays[s.object]) s.minor = true;
+        if (s.object.startsWith("segment ") && s.object.contains(" / file ") && s.setting == "place in bank") s.minor = true;
+        if (!s.setting.isEmpty()) s.setting[0] = s.setting[0].toUpper();
+        out.settings.append(s);
+    }
+}
+
 } // namespace
 
 QString wordFor(ObjectChange::Type t) {
@@ -431,6 +532,7 @@ ProjectChanges projectChanges(const FevFile& was, const FevFile& is) {
     }
     out.settings = shownChanges(settings);
     for (auto& s : out.settings) s.object = shortPath(s.object);
+    musicChanges(was, is, out);
     return out;
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 // A project with its bank in a folder for temporary files, as a document and in the program's window.
 
+#include "fmod_changes.h"
 #include "fmod_document.h"
 #include "fmod_samples.h"
 #include "fmod_view.h"
@@ -85,6 +86,60 @@ protected:
     QByteArray bankBytes, original;
     std::vector<uint32_t> lengths;
     std::unique_ptr<FmodDocument> doc;
+};
+
+inline QStringList differences(const FevFile& a, const FevFile& b) {
+    QStringList out;
+    for (const auto& c : fmod_diff(fmod_tree(a), fmod_tree(b))) {
+        const QString what = c.type == FmodChange::Type::Added ? "+" : c.type == FmodChange::Type::Removed ? "-" : c.type == FmodChange::Type::Reordered ? "~" : "";
+        out << what + QString::fromStdString(c.object + (c.field.empty() ? "" : ": " + c.field));
+    }
+    return out;
+}
+
+// projectChanges() in lines.
+inline QStringList said(const ProjectChanges& c, bool minor = false) {
+    QStringList out;
+    for (const auto& o : c.objects) out << wordFor(o.type) + " " + o.kind + " " + o.object + (o.before.isEmpty() ? "" : " from " + o.before);
+    for (const auto& s : c.settings)
+        if (s.minor == minor) out << s.object + ": " + s.setting + " " + s.before + " > " + s.after;
+    return out;
+}
+
+// Edits that are one step each.
+class Steps : public Edit {
+protected:
+    // One step that undo and redo take back and forth to the byte, and whose file reads back the same.
+    template <class F> QStringList step(const F& change) {
+        const QByteArray before = doc->bytes();
+        const int steps = doc->undoStack().index();
+        change();
+        EXPECT_EQ(doc->undoStack().index(), steps + 1);
+        const QByteArray after = doc->bytes();
+        EXPECT_NE(before, after);
+        const FevFile there = reopened(after);
+        EXPECT_TRUE(fmod_diff(fmod_tree(there), fmod_tree(doc->fev())).empty());
+        const auto wrote = fev_write(there);
+        EXPECT_TRUE(std::equal(wrote.begin(), wrote.end(), bytesOf(after).begin(), bytesOf(after).end()));
+        doc->undoStack().undo();
+        EXPECT_EQ(doc->bytes(), before);
+        doc->undoStack().redo();
+        EXPECT_EQ(doc->bytes(), after);
+        // The counts in the file are those of its content.
+        const auto counted = fev_manifest_counts(doc->fev());
+        for (const auto& m : doc->fev().manifest) EXPECT_EQ(m.value, counted.at(m.type)) << int(m.type);
+        return differences(reopened(before), there);
+    }
+    QString fails(const std::function<void()>& f) {
+        const QByteArray before = doc->bytes();
+        const int steps = doc->undoStack().index();
+        QString why;
+        try { f(); } catch (const std::exception& e) { why = e.what(); }
+        EXPECT_FALSE(why.isEmpty());
+        EXPECT_EQ(doc->bytes(), before);
+        EXPECT_EQ(doc->undoStack().index(), steps);
+        return why;
+    }
 };
 
 class EditWindow : public Edit {

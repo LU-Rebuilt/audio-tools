@@ -69,6 +69,11 @@ QList<FmodPlace> allPlaces(const FmodDocument& doc) {
         all << FmodPlace{FmodPlace::Definition, int(d)};
         for (size_t w = 0; w < doc.fev().sound_definitions[d].waveforms.size(); ++w) all << FmodPlace{FmodPlace::Definition, int(d), int(w)};
     }
+    const auto& m = doc.music();
+    if (m.present) all << FmodPlace{FmodPlace::Music, 0};
+    for (const auto& t : m.themes) all << FmodPlace{FmodPlace::Theme, int(t.thmd.theme_id)};
+    for (const auto& s : m.segments) all << FmodPlace{FmodPlace::Segment, int(s.sgmd.segment_id)};
+    for (const auto& l : m.links) all << FmodPlace{FmodPlace::Link, int(l.lnkd.link_id)};
     return all;
 }
 
@@ -114,6 +119,9 @@ bool saysTheSame(const std::string& changed, const Setting& s) {
     // Sounds fade where they lie over each other, and one that is not all of a simple event makes it another type.
     if (s.kind == "sound" && (s.field == "start" || s.field == "length"))
         return c == "fade in length" || c == "fade out length" || c == "type" || c == "flags";
+    if (s.kind == "segment" && s.field.startsWith("beat")) return c == "time signature";
+    // The length is counted in beats.
+    if (s.field == "tempo (BPM)") return c == "length (seconds)";
     if (s.field == "autopitch follows") return c == "loop mode" || c == "autopitch parameter";
     return false;
 }
@@ -128,6 +136,7 @@ TEST_F(Edit, EverySettingChangesAloneAndComesBack) {
     auto& e = f.event_groups[0].subgroups[0].events[1];
     e.threed_cone_inside_angle = 90;
     e.layers[0].sound_instances[0].length = 0.5f;
+    addScore(f);
     load(f);
     std::set<std::string> seen;
     const auto before = fmod_tree(doc->fev());

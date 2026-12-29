@@ -21,39 +21,8 @@ using namespace fmod_fixtures;
 
 namespace {
 
-// What fmod_diff() says, one line each.
-QStringList differences(const FevFile& a, const FevFile& b) {
-    QStringList out;
-    for (const auto& c : fmod_diff(fmod_tree(a), fmod_tree(b))) {
-        const QString what = c.type == FmodChange::Type::Added ? "+" : c.type == FmodChange::Type::Removed ? "-" : c.type == FmodChange::Type::Reordered ? "~" : "";
-        out << what + QString::fromStdString(c.object + (c.field.empty() ? "" : ": " + c.field));
-    }
-    return out;
-}
-
-class Create : public Edit {
+class Create : public Steps {
 protected:
-    // One step that undo and redo take back and forth to the byte, and whose file reads back the same.
-    template <class F> QStringList step(const F& change) {
-        const QByteArray before = doc->bytes();
-        const int steps = doc->undoStack().index();
-        change();
-        EXPECT_EQ(doc->undoStack().index(), steps + 1);
-        const QByteArray after = doc->bytes();
-        EXPECT_NE(before, after);
-        const FevFile there = reopened(after);
-        EXPECT_TRUE(fmod_diff(fmod_tree(there), fmod_tree(doc->fev())).empty());
-        const auto wrote = fev_write(there);
-        EXPECT_TRUE(std::equal(wrote.begin(), wrote.end(), bytesOf(after).begin(), bytesOf(after).end()));
-        doc->undoStack().undo();
-        EXPECT_EQ(doc->bytes(), before);
-        doc->undoStack().redo();
-        EXPECT_EQ(doc->bytes(), after);
-        // The counts in the file are those of its content.
-        const auto counted = fev_manifest_counts(doc->fev());
-        for (const auto& m : doc->fev().manifest) EXPECT_EQ(m.value, counted.at(m.type)) << int(m.type);
-        return differences(reopened(before), there);
-    }
     const FevEvent& find(const char* path) {
         for (size_t i = 0; i < doc->eventCount(); ++i)
             if (doc->eventPath(int(i)) == path) return doc->event(int(i));
@@ -66,16 +35,6 @@ protected:
     void setUpGroups() {
         createGroup(*doc, 0, "Second");  // groups are now 0 Root, 1 Effects, 2 Second
         doc->undoStack().clear();
-    }
-    QString fails(const std::function<void()>& f) {
-        const QByteArray before = doc->bytes();
-        const int steps = doc->undoStack().index();
-        QString why;
-        try { f(); } catch (const std::exception& e) { why = e.what(); }
-        EXPECT_FALSE(why.isEmpty());
-        EXPECT_EQ(doc->bytes(), before);
-        EXPECT_EQ(doc->undoStack().index(), steps);
-        return why;
     }
 };
 
@@ -452,18 +411,6 @@ TEST(SoundEncoder, EncodesWithFfmpeg) {
     put(dir.filePath("bad.wav"), "nothing");
     EXPECT_THROW(encodeMpeg(ffmpeg, dir.filePath("bad.wav"), s), std::runtime_error);
 }
-
-namespace {
-
-QStringList said(const ProjectChanges& c, bool minor = false) {
-    QStringList out;
-    for (const auto& o : c.objects) out << wordFor(o.type) + " " + o.kind + " " + o.object + (o.before.isEmpty() ? "" : " from " + o.before);
-    for (const auto& s : c.settings)
-        if (s.minor == minor) out << s.object + ": " + s.setting + " " + s.before + " > " + s.after;
-    return out;
-}
-
-} // namespace
 
 TEST_F(Create, ListsWhatBecameOfEachObject) {
     const auto list = [&](bool minor = false) { return said(projectChanges(doc->savedProject(), doc->fev()), minor); };

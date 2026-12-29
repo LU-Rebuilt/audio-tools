@@ -18,6 +18,9 @@ struct PlayList {
 };
 using PlayLists = std::map<uint32_t, PlayList>;  // by sound definition
 
+// The next one of `count` (at least one) by the play mode; `weight` counts for random ones.
+size_t pickNext(PlayList& list, lu::assets::FevPlayMode mode, size_t count, const std::function<double(size_t)>& weight, const Random& random);
+
 class EventPlayback : public AudioSource {
 public:
     // `lists` lives on between plays; it may be shared, as only one playback runs at a time.

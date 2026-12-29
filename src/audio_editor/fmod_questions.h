@@ -27,6 +27,13 @@ struct CurveQuestion {
 };
 std::optional<std::vector<lu::assets::FevEffectEnvelopePoint>> askCurve(QWidget* parent, const CurveQuestion& curve);
 
+// Nothing for Cancel; an empty list for no condition. FMOD takes one at most.
+std::optional<std::vector<lu::assets::FdpMusicCondition>> askCondition(QWidget* parent, const QString& title, const lu::assets::FdpMusic& music,
+                                                                       const std::vector<lu::assets::FdpMusicCondition>& now);
+
+// The beats of a bar where links "on beat" can leave the segment, as a step sequence.
+std::optional<uint32_t> askSteps(QWidget* parent, const QString& title, int beats, uint32_t now);
+
 // How a file that is no MPEG audio goes into a bank that has some.
 enum class Encode { Cancel, Mpeg, Pcm };
 Encode askEncoding(QWidget* parent, const QString& file, const QString& bank, MpegSettings& settings);

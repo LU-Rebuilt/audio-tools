@@ -18,11 +18,13 @@ namespace audio_editor {
 
 // An object of the project by its place, counted through all groups or categories in the order
 // of the file. `part` and `sound` are FmodObject's. Groups count with the one around them first.
+// Those of the interactive music have their number in the file for a place, which stays the same.
 struct FmodPlace {
-    enum Kind { Nothing, Event, Category, Definition, Group, Bank } kind = Nothing;
+    enum Kind { Nothing, Event, Category, Definition, Group, Bank, Music, Cue, Theme, Segment, Link, MusicParameter, Timeline } kind = Nothing;
     int index = 0;
     int part = -1, sound = -1;
     bool operator==(const FmodPlace&) const = default;
+    bool ofMusic() const { return kind >= Music; }
 };
 
 // Another sound for a sample, before it is put in.
@@ -52,6 +54,9 @@ public:
 
     const lu::assets::FevFile& fev() const { return fev_; }
     const lu::assets::FdpMusic& music() const { return music_; }
+    // The length FMOD Designer gives a segment: its longest file's, rounded to whole beats.
+    // Throws std::runtime_error when a bank is missing.
+    float segmentLength(const lu::assets::FdpMusicSegment& segment);
     FsbBanks& banks() { return banks_; }
 
     // The play mode by its meaning; newer files number them differently. Nothing for one that
@@ -133,6 +138,8 @@ private:
     void listObjects();
     void readMusic();
     FmodObject object(const FmodPlace& place) const;
+    static FmodObject object(const FmodPlace& place, lu::assets::FdpMusic& music);
+    QString setMusic(const QList<FmodPlace>& places, const Setting& setting, double stored);
 
     lu::assets::FevFile fev_;
     lu::assets::FdpMusic music_;

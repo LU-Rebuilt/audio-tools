@@ -1,6 +1,8 @@
 #include "fmod_view.h"
 
 #include "fmod_dialogs.h"
+#include "music_map.h"
+#include "music_player.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -236,12 +238,18 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     notes_->setObjectName("Notes");
     notes_->setWordWrap(true);
     notes_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    auto* scroll = new QScrollArea;
-    scroll->setWidget(notes_);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setMinimumHeight(60);
-    player->addWidget(scroll, 1);
+    noteArea_ = new QScrollArea;
+    noteArea_->setWidget(notes_);
+    noteArea_->setWidgetResizable(true);
+    noteArea_->setFrameShape(QFrame::NoFrame);
+    noteArea_->setMinimumHeight(60);
+    player->addWidget(noteArea_, 1);
+    map_ = new MusicMap;
+    mapArea_ = new QScrollArea;
+    mapArea_->setWidget(map_);
+    mapArea_->setWidgetResizable(true);
+    mapArea_->setMinimumHeight(120);
+    music_ = new MusicPlayer(doc_, services_.player);
 
     properties_ = new QTreeWidget;
     properties_->setObjectName("Properties");
@@ -272,6 +280,8 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     auto* topColumn = new QVBoxLayout(top);
     topColumn->addWidget(title_);
     topColumn->addWidget(sampleButtons_);
+    topColumn->addWidget(mapArea_, 4);
+    topColumn->addWidget(music_);
     topColumn->addWidget(listen_, 1);
     auto* bottom = new QWidget;
     auto* bottomColumn = new QVBoxLayout(bottom);
@@ -297,8 +307,13 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (item->data(0, kPlays).toInt() != int(Plays::Nothing)) play();
     });
-    connect(play_, &QPushButton::clicked, this, [this] { timer_.isActive() ? stop() : play(); });
-    connect(loop_, &QCheckBox::toggled, this, [this] { if (timer_.isActive()) play(); });
+    connect(map_, &MusicMap::segmentPicked, this, [this](uint32_t s) { pick({FmodPlace::Segment, int(s)}); });
+    connect(map_, &MusicMap::linkPicked, this, [this](uint32_t l) { pick({FmodPlace::Link, int(l)}); });
+    connect(music_, &MusicPlayer::starting, this, &FmodView::stopSound);
+    connect(music_, &MusicPlayer::failed, this, &DocumentView::failed);
+    connect(music_, &MusicPlayer::nowPlaying, map_, &MusicMap::setPlaying);
+    connect(play_, &QPushButton::clicked, this, [this] { timer_.isActive() ? stopSound() : playSound(); });
+    connect(loop_, &QCheckBox::toggled, this, [this] { if (timer_.isActive()) playSound(); });
     connect(keyOff_, &QPushButton::clicked, this, [this] { if (playback_) playback_->keyOff(); });
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
         // A click with Ctrl or Shift; another entry alone was shown already.
@@ -308,7 +323,10 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
         if (i && properties_->currentColumn() != 1) properties_->setCurrentItem(i, 1);
     });
     connect(properties_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int column) {
-        if (i->data(0, kKind).toString() == "effect") editCurve(i->data(0, kPlace).value<FmodPlace>(), i->data(0, kEffect).toInt());
+        const auto at = i->data(0, kPlace).value<FmodPlace>();
+        if (at.ofMusic() && !i->data(0, kKind).toString().isEmpty() && i->data(0, kKind).toString() != "link" && at.part < 0)
+            attempt([this, at, what = i->data(0, kKind).toString()] { askMusic(at, what); });
+        else if (i->data(0, kKind).toString() == "effect") editCurve(i->data(0, kPlace).value<FmodPlace>(), i->data(0, kEffect).toInt());
         else if (i->text(0) == "Category" && place(tree_->currentItem()).kind == FmodPlace::Event) chooseCategory(selectedEvents());
         else if (column != 1 && (i->flags() & Qt::ItemIsEditable)) properties_->editItem(i, 1);
     });
@@ -337,6 +355,8 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     askName = [this](auto&&... a) { return audio_editor::askName(this, a...); };
     askChoice = [this](auto&&... a) { return audio_editor::askChoice(this, a...); };
     askWarning = [this](auto&&... a) { return audio_editor::askWarning(this, a...); };
+    askCondition = [this](auto&&... a) { return audio_editor::askCondition(this, a...); };
+    askSteps = [this](auto&&... a) { return audio_editor::askSteps(this, a...); };
     askUserProperties = [this](auto&&... a) { return audio_editor::askUserProperties(this, a...); };
     askCurve = [this](const CurveQuestion& c) { return audio_editor::askCurve(this, c); };
     askEncoding = [this](const QString& file, const QString& bank, MpegSettings& s) { return audio_editor::askEncoding(this, file, bank, s); };
@@ -393,36 +413,6 @@ void FmodView::addCategory(QTreeWidgetItem* parent, const FmodNode& node) {
     item->setExpanded(true);
 }
 
-void FmodView::addMusic(const FmodNode& node) {
-    if (node.children.empty()) return;
-    auto* music = entry(tree_->invisibleRootItem(), "Interactive music", &node);
-    QHash<QString, QTreeWidgetItem*> folders;
-    static const QList<QPair<QString, QString>> kinds = {
-        {"cue", "Cues"}, {"theme", "Themes"}, {"segment", "Segments"}, {"link", "Links"},
-        {"music parameter", "Parameters"}, {"timeline", "Timelines"}, {"scene", "Scenes"}};
-    int segment = 0;
-    for (const auto& [kind, title] : kinds) {
-        int count = 0;
-        QTreeWidgetItem* folder = nullptr;
-        for (const auto& c : node.children) {
-            if (QString::fromStdString(c.kind) != kind) continue;
-            if (!folder) folder = entry(music, title);
-            ++count;
-            if (kind != "segment") {
-                entry(folder, QString::fromStdString(c.name), &c);
-                continue;
-            }
-            const auto& s = doc_.music().segments.at(size_t(segment));
-            auto* item = entry(folder, QString::fromStdString(c.name), &c, s.samples.empty() ? Plays::Nothing : Plays::Segment, segment++);
-            for (size_t i = 0; i < s.samples.size(); ++i) {
-                entry(item, i < s.files.size() ? fileName(s.files[i]) : QString("File %1").arg(i + 1), &c.children.at(i), Plays::Sample, int(samples_.size()));
-                samples_.push_back({s.samples[i].bank_name, s.samples[i].index, 0});
-            }
-        }
-        if (folder) folder->setText(0, QString("%1 (%2)").arg(title).arg(count));
-    }
-}
-
 void FmodView::fill() {
     const auto& fev = doc_.fev();
     auto* top = tree_->invisibleRootItem();
@@ -435,6 +425,7 @@ void FmodView::fill() {
     banks->setData(0, kBank, "");
     QTreeWidgetItem* reverbs = nullptr;
     size_t group = 0, definition = 0;
+    bool music = false;
     QHash<QString, QTreeWidgetItem*> folders;
     for (const auto& n : root_.children) {
         if (n.kind == "event group") {
@@ -485,8 +476,10 @@ void FmodView::fill() {
             entry(reverbs, QString::fromStdString(n.name), &n);
         } else if (n.kind == "interactive") {
             addMusic(n);
+            music = true;
         }
     }
+    if (!music && fev.music_data.unparsed.empty()) entry(top, "Interactive music (none)")->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Music, 0}));
     events->setText(0, QString("Events (%1)").arg(events_.size()));
     definitions->setText(0, QString("Sound definitions (%1)").arg(fev.sound_definitions.size()));
     banks->setText(0, QString("Banks (%1)").arg(fev.banks.size()));
@@ -542,7 +535,9 @@ std::shared_ptr<const EventPlan> FmodView::plan(Sounds sounds) {
 }
 
 void FmodView::show(QTreeWidgetItem* item) {
-    stop();
+    const FmodPlace here = item ? place(item) : FmodPlace{};
+    // The music goes on while its parts are looked at.
+    here.ofMusic() ? stopSound() : stop();
     state_->clear();
     properties_->clear();
     shown_ = plan(Sounds::Look);
@@ -562,7 +557,8 @@ void FmodView::show(QTreeWidgetItem* item) {
             title_->setText(QString("%1 selected: %2 and others").arg(count).arg(item->text(0)));
             p.children.removeIf([](const Property& c) { return !c.setting || !c.children.isEmpty(); });
         }
-        addProperties(properties_->invisibleRootItem(), p.children, item ? place(item) : FmodPlace{});
+        else if (here.ofMusic()) musicProperties(here, p.children);
+        addProperties(properties_->invisibleRootItem(), p.children, here);
     }
     sampleButtons_->setVisible(plays == Plays::Sample && count <= 1);
     hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. A right-click shows what else can be done.");
@@ -602,6 +598,7 @@ void FmodView::show(QTreeWidgetItem* item) {
     properties_->resizeColumnToContents(0);
     properties_->setColumnWidth(0, std::min(properties_->columnWidth(0) + 10, 320));
 
+    showMusic(here);
     if (!shown_) return;
     play_->setEnabled(shown_->sounds > 0);
     buildSliders(*shown_);
@@ -611,6 +608,9 @@ void FmodView::show(QTreeWidgetItem* item) {
         notes = QString("<p>Silent up close: its sounds start at a distance of %1.</p>").arg(shown_->nearest, 0, 'f', 1) + notes;
     if (!shown_->sounds && shown_->problems.isEmpty()) notes = "<p>There is no sound in it.</p>" + notes;
     notes_->setText(notes);
+    noteArea_->setVisible(!notes.isEmpty() || !here.ofMusic());
+    listen_->setTitle(here.ofMusic() ? "Play only this" : "Listen");
+    listen_->setSizePolicy(QSizePolicy::Preferred, here.ofMusic() ? QSizePolicy::Maximum : QSizePolicy::Preferred);
 }
 
 FmodPlace FmodView::place(const QTreeWidgetItem* item) const { return item->data(0, kPlace).value<FmodPlace>(); }
@@ -634,7 +634,7 @@ void FmodView::addProperties(QTreeWidgetItem* parent, const QList<Property>& lis
         auto* item = new QTreeWidgetItem(parent, {p.name, p.value});
         item->setData(0, kKey, p.name);
         item->setToolTip(1, p.value);
-        FmodPlace at = place;
+        FmodPlace at = p.kind ? FmodPlace{FmodPlace::Kind(p.kind), p.id} : place;
         if (p.part >= 0) at.part = p.part;
         at.sound = p.sound;
         if (!p.object.isEmpty()) {
@@ -651,10 +651,10 @@ void FmodView::addProperties(QTreeWidgetItem* parent, const QList<Property>& lis
             const bool several = all.size() > 1 && std::any_of(all.begin(), all.end(), [&](const FmodPlace& o) { return doc_.value(o, *p.setting) != value; });
             item->setData(1, kSeveral, several);
             if (several) item->setText(1, p.value + " (others differ)");
-        } else if (!p.value.isEmpty()) {
+        } else if (!p.value.isEmpty() && !(at.ofMusic() && !p.object.isEmpty())) {
             item->setForeground(1, palette().brush(QPalette::Disabled, QPalette::Text));
         }
-        addProperties(item, p.children, place);
+        addProperties(item, p.children, p.kind ? at : place);
     }
 }
 
@@ -668,6 +668,8 @@ void FmodView::change(QTreeWidgetItem* item, double stored) {
 void FmodView::refresh() {
     refresh_.stop();
     stop();
+    music_->documentChanged();
+    mapStale_ = true;
     const bool moved = structure_ != doc_.structure();
     const QString shownWay = wayTo(tree_->currentItem(), kKey);
     if (!moved) {
@@ -858,6 +860,13 @@ void FmodView::setParameters() {
 }
 
 void FmodView::play() {
+    const auto* item = tree_->currentItem();
+    const auto kind = item ? place(item).kind : FmodPlace::Nothing;
+    if (kind == FmodPlace::Cue || kind == FmodPlace::Theme) music_->begin();
+    else playSound();
+}
+
+void FmodView::playSound() {
     if (refresh_.isActive()) refresh();
     if (!shown_) return;
     stop();
@@ -879,6 +888,11 @@ void FmodView::play() {
 }
 
 void FmodView::stop() {
+    music_->stop();
+    stopSound();
+}
+
+void FmodView::stopSound() {
     if (!playback_) return;
     // The first stop is the event's own, with its fade; the second one ends it at once.
     if (isVisible() && sender() == play_ && playback_->playing() && shown_ && shown_->fadeOut > 0 && play_->text() == "Stop") {

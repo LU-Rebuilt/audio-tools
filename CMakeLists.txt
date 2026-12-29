@@ -79,6 +79,11 @@ if(AUDIO_TOOLS_BUILD_APP)
             src/audio_editor/fmod_document.cpp src/audio_editor/fmod_document.h
             src/audio_editor/event_plan.cpp src/audio_editor/event_plan.h
             src/audio_editor/event_playback.cpp src/audio_editor/event_playback.h
+            src/audio_editor/music_playback.cpp src/audio_editor/music_playback.h
+            src/audio_editor/music_objects.cpp src/audio_editor/music_objects.h
+            src/audio_editor/music_player.cpp src/audio_editor/music_player.h
+            src/audio_editor/music_view.cpp
+            src/audio_editor/music_map.cpp src/audio_editor/music_map.h
             src/audio_editor/audio_source.h
             src/audio_editor/miniaudio.cpp src/audio_editor/miniaudio_config.h
             src/audio_editor/document_view.cpp src/audio_editor/document_view.h

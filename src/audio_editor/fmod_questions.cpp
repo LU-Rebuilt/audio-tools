@@ -1,12 +1,15 @@
 #include "fmod_questions.h"
 
 #include "event_plan.h"
+#include "music_objects.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
@@ -21,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace audio_editor {
@@ -108,6 +112,108 @@ int askChoice(QWidget* parent, const QString& title, const QString& label, const
     usable();
     w.dialog.resize(520, list.size() > 10 ? 480 : 300);
     return w.ask() ? items->currentRow() : -1;
+}
+
+std::optional<std::vector<FdpMusicCondition>> askCondition(QWidget* parent, const QString& title, const FdpMusic& music, const std::vector<FdpMusicCondition>& now) {
+    Window w(parent, title, "OK");
+    const FdpMusicCondition was = now.empty() ? FdpMusicCondition{} : now[0];
+    enum { None, Parameter, Target, Cue, Conclusion };
+    auto box = [&](const char* name) {
+        auto* b = new QComboBox;
+        b->setObjectName(name);
+        return b;
+    };
+    auto number = [&](const char* name, float v) {
+        auto* b = new QDoubleSpinBox;
+        b->setObjectName(name);
+        b->setRange(-1000000, 1000000);
+        b->setDecimals(4);
+        b->setValue(double(v));
+        return b;
+    };
+    auto* kind = box("Kind");
+    kind->addItem("none", None);
+    if (!music.parameters.empty()) kind->addItem("a parameter has a value", Parameter);
+    if (!music.themes.empty()) kind->addItem("a theme is the target", Target);
+    if (!music.cues.empty()) kind->addItem("a cue is active", Cue);
+    kind->addItem("no theme is the target", Conclusion);
+    const int first = now.empty() ? None : was.is_parameter ? Parameter
+                    : was.cms.condition_type == FevConditionType_Cms::ON_THEME ? Target : was.cms.condition_type == FevConditionType_Cms::ON_CUE ? Cue : Conclusion;
+    kind->setCurrentIndex(std::max(0, kind->findData(first)));
+
+    auto *parameter = box("Parameter"), *test = box("Test"), *theme = box("Theme"), *cue = box("Cue");
+    for (const auto& [id, name] : music.parameters) parameter->addItem(QString::fromStdString(name), id);
+    test->addItems({"equal to", "greater than", "greater than or equal to", "less than", "less than or equal to", "between", "from … to …"});
+    for (const auto& t : music.themes) theme->addItem(themeName(music, t.thmd.theme_id), t.thmd.theme_id);
+    for (const auto& [id, name] : music.cues) cue->addItem(QString::fromStdString(name), id);
+    auto* a = number("Value", std::bit_cast<float>(was.cprm.value_1));
+    auto* b = number("Second value", std::bit_cast<float>(was.cprm.value_2));
+    auto* negated = new QCheckBox("Not: holds when this is false");
+    negated->setObjectName("Not");
+    if (!now.empty() && was.is_parameter) {
+        parameter->setCurrentIndex(std::max(0, parameter->findData(was.cprm.param_id)));
+        test->setCurrentIndex(int(was.cprm.condition_type));
+        negated->setChecked(was.cprm.negated);
+    }
+    if (first == Target) theme->setCurrentIndex(std::max(0, theme->findData(was.cms.theme_id)));
+    if (first == Cue) cue->setCurrentIndex(std::max(0, cue->findData(was.cms.cue_id)));
+    auto* form = new QFormLayout;
+    form->addRow("Only if", kind);
+    form->addRow("Parameter", parameter);
+    form->addRow("Is", test);
+    form->addRow("Value", a);
+    form->addRow("Second value", b);
+    form->addRow({}, negated);
+    form->addRow("Theme", theme);
+    form->addRow("Cue", cue);
+    w.column->addLayout(form);
+    auto fill = [&] {
+        const int k = kind->currentData().toInt();
+        for (QWidget* x : std::initializer_list<QWidget*>{parameter, test, a, negated}) form->setRowVisible(x, k == Parameter);
+        form->setRowVisible(b, k == Parameter && test->currentIndex() >= 5);
+        form->setRowVisible(theme, k == Target);
+        form->setRowVisible(cue, k == Cue);
+    };
+    QObject::connect(kind, &QComboBox::currentIndexChanged, &w.dialog, fill);
+    QObject::connect(test, &QComboBox::currentIndexChanged, &w.dialog, fill);
+    fill();
+    w.dialog.resize(460, 0);
+    if (!w.ask()) return {};
+    FdpMusicCondition c;
+    switch (kind->currentData().toInt()) {
+    case None: return std::vector<FdpMusicCondition>{};
+    case Parameter:
+        c.is_parameter = true;
+        c.cprm.param_id = parameter->currentData().toUInt();
+        c.cprm.condition_type = FevConditionType_Cprm(test->currentIndex());
+        c.cprm.negated = negated->isChecked();
+        c.cprm.value_1 = std::bit_cast<uint32_t>(float(a->value()));
+        c.cprm.value_2 = test->currentIndex() >= 5 ? std::bit_cast<uint32_t>(float(b->value())) : 0;
+        break;
+    case Target: c.cms = {FevConditionType_Cms::ON_THEME, theme->currentData().toUInt(), 0}; break;
+    case Cue: c.cms = {FevConditionType_Cms::ON_CUE, 0, cue->currentData().toUInt()}; break;
+    default: c.cms = {FevConditionType_Cms::NO_THEME, 0, 0};
+    }
+    return std::vector<FdpMusicCondition>{c};
+}
+
+std::optional<uint32_t> askSteps(QWidget* parent, const QString& title, int beats, uint32_t now) {
+    Window w(parent, title, "OK");
+    w.column->addWidget(line("Links that are set to \"On beat\" can leave the segment at the marked places of each bar. Every beat has one place on it and one half a beat later."));
+    auto* grid = new QGridLayout;
+    QList<QCheckBox*> steps;
+    for (int i = 0; i < std::min(beats * 2, 32); ++i) {
+        auto* b = new QCheckBox(QString::number(i / 2 + 1) + (i % 2 ? QString(QChar(0xBD)) : QString()));
+        b->setChecked(now >> i & 1);
+        grid->addWidget(b, i / 8, i % 8);
+        steps << b;
+    }
+    w.column->addLayout(grid);
+    if (!w.ask()) return {};
+    // Places after the end of the bar stay as they are.
+    uint32_t out = now;
+    for (qsizetype i = 0; i < steps.size(); ++i) out = steps[i]->isChecked() ? out | 1u << i : out & ~(1u << i);
+    return out;
 }
 
 bool askWarning(QWidget* parent, const QString& title, const QString& text, const QStringList& list, const QString& button) {

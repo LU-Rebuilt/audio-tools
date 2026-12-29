@@ -1,6 +1,7 @@
 #pragma once
 // A small FMOD project made by the tests: two banks' worth of settings in one, no game data.
 
+#include "fmod/fdp/fdp_music_edit.h"
 #include "fmod/fev/fev_edit.h"
 #include "fmod/fev/fev_types.h"
 #include "fmod/fev/fev_writer.h"
@@ -12,6 +13,7 @@
 #include <QString>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace fmod_samples {
@@ -219,6 +221,63 @@ inline FevFile project() {
     root.subgroups.push_back(g);
     f.event_groups.push_back(root);
     return f;
+}
+
+inline FdpMusicCondition onTheme(uint32_t theme) {
+    FdpMusicCondition c;
+    c.cms = {FevConditionType_Cms::ON_THEME, theme, 0};
+    return c;
+}
+inline FdpMusicCondition onCue(uint32_t cue) {
+    FdpMusicCondition c;
+    c.cms = {FevConditionType_Cms::ON_CUE, 0, cue};
+    return c;
+}
+inline FdpMusicCondition when(uint32_t parameter, FevConditionType_Cprm test, float value, float second = 0) {
+    FdpMusicCondition c;
+    c.is_parameter = true;
+    c.cprm = {test, 0, parameter, std::bit_cast<uint32_t>(value), std::bit_cast<uint32_t>(second)};
+    return c;
+}
+
+// Themes: 1 "day" with the segments 1 (Flat, start) and 2 (Flat and Quiet), 2 "night" with segment 3 (Tone, start and end),
+// 3 "hit" beside them with segment 4 (Quiet, start and end). Links: 1 1->2, 2 2->1 if mood > 1, 3 2->3 on a bar when night is
+// the target, 4 2->2.
+inline void addScore(FevFile& f) {
+    FdpMusic m;
+    m.has_settings = true;
+    m.settings = {1, 1};
+    const uint32_t day = fdp_add_theme(m), night = fdp_add_theme(m), hit = fdp_add_theme(m);
+    fdp_theme(m, hit)->thmd.playback_method = FevThemePlaybackMethod::CONCURRENT;
+    const auto segment = [&](uint32_t theme, float seconds, std::vector<uint32_t> files) {
+        const char* names[] = {"sounds/Flat.wav", "sounds/Quiet.wav", "sounds/Tone.wav"};
+        const uint32_t id = fdp_add_segment(m, theme);
+        auto& s = *fdp_segment(m, id);
+        s.sgmd.length_seconds = seconds;
+        for (const uint32_t i : files) {
+            s.samples.push_back({"Test_Bank", i});
+            s.files.push_back(names[i]);
+        }
+        return id;
+    };
+    const uint32_t first = segment(day, 1, {0}), both = segment(day, 1, {0, 1}), tone = segment(night, 2, {2}), quiet = segment(hit, 0.5f, {1});
+    fdp_set_start_segment(m, first, true);
+    for (const uint32_t s : {tone, quiet}) {
+        fdp_set_start_segment(m, s, true);
+        fdp_set_end_segment(m, s, true);
+    }
+    const uint32_t mood = fdp_add_parameter(m, "mood");
+    fdp_add_link(m, first, both);
+    fdp_link(m, fdp_add_link(m, both, first))->condition = {when(mood, FevConditionType_Cprm::GREATER_THAN, 1)};
+    auto& over = *fdp_link(m, fdp_add_link(m, both, tone));
+    over.condition = {onTheme(night)};
+    over.lnkd.transition_flags = FEV_MUSIC_TRANSITION_ON_BAR | FEV_MUSIC_TRANSITION_AT_SEGMENT_END;
+    fdp_add_link(m, both, both);
+    fdp_add_cue(m, "day", day);
+    fdp_add_cue(m, "night", night);
+    fdp_add_cue(m, "hit", hit);
+    fdp_add_timeline(m);
+    fdp_set_music(f, m);
 }
 
 inline QByteArray fev(const FevFile& f) {

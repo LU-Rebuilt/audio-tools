@@ -147,12 +147,9 @@ void EventPlayback::moveParameters(double dt) {
     }
 }
 
-const EventChoice* EventPlayback::pick(const EventSound& s) {
-    const size_t n = s.choices.size();
-    if (!n) return nullptr;
-    auto& list = s.mode == FevPlayMode::SEQUENTIAL_EVENT_RESTART ? own_[s.definition] : (*lists_)[s.definition];
+size_t pickNext(PlayList& list, FevPlayMode mode, size_t n, const std::function<double(size_t)>& weightOf, const Random& random) {
     size_t chosen = 0;
-    switch (s.mode) {
+    switch (mode) {
     case FevPlayMode::SEQUENTIAL:
     case FevPlayMode::SEQUENTIAL_EVENT_RESTART:
     case FevPlayMode::SEQUENTIAL_GLOBAL:
@@ -163,22 +160,22 @@ const EventChoice* EventPlayback::pick(const EventSound& s) {
         if (list.order.size() != n || list.next >= n) {
             list.order.resize(n);
             std::iota(list.order.begin(), list.order.end(), size_t(0));
-            for (size_t i = n - 1; i > 0; --i) std::swap(list.order[i], list.order[std::min(i, size_t(random_() * double(i + 1)))]);
+            for (size_t i = n - 1; i > 0; --i) std::swap(list.order[i], list.order[std::min(i, size_t(random() * double(i + 1)))]);
             // Not the same one twice, except in the list that all events share.
-            list.next = s.mode == FevPlayMode::SHUFFLE && n > 1 && int(list.order[0]) == list.last ? 1 : 0;
+            list.next = mode == FevPlayMode::SHUFFLE && n > 1 && int(list.order[0]) == list.last ? 1 : 0;
         }
         chosen = list.order[list.next++];
         break;
     default: {
-        const bool noRepeat = s.mode == FevPlayMode::RANDOM_NO_REPEAT && n > 1;
-        auto weight = [&](size_t i) { return noRepeat && int(i) == list.last ? 0.0 : double(s.choices[i].weight); };
+        const bool noRepeat = mode == FevPlayMode::RANDOM_NO_REPEAT && n > 1;
+        auto weight = [&](size_t i) { return noRepeat && int(i) == list.last ? 0.0 : weightOf(i); };
         double sum = 0;
         for (size_t i = 0; i < n; ++i) sum += weight(i);
         if (sum <= 0) {
-            chosen = std::min(n - 1, size_t(random_() * double(n)));
+            chosen = std::min(n - 1, size_t(random() * double(n)));
             break;
         }
-        double at = random_() * sum;
+        double at = random() * sum;
         for (size_t i = 0; i < n; ++i) {
             if (weight(i) <= 0) continue;
             chosen = i;
@@ -188,7 +185,13 @@ const EventChoice* EventPlayback::pick(const EventSound& s) {
     }
     }
     list.last = int(chosen);
-    return &s.choices[chosen];
+    return chosen;
+}
+
+const EventChoice* EventPlayback::pick(const EventSound& s) {
+    if (s.choices.empty()) return nullptr;
+    auto& list = s.mode == FevPlayMode::SEQUENTIAL_EVENT_RESTART ? own_[s.definition] : (*lists_)[s.definition];
+    return &s.choices[pickNext(list, s.mode, s.choices.size(), [&](size_t i) { return double(s.choices[i].weight); }, random_)];
 }
 
 EventPlayback::Voice EventPlayback::newVoice(const EventSound& s) {

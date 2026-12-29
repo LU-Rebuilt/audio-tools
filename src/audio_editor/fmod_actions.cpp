@@ -174,6 +174,7 @@ QList<FmodView::Action> FmodView::partActions(const FmodPlace& p, const QString&
     const int event = p.index, part = p.part, sound = p.sound;
     auto add = [&](const QString& text, std::function<void()> run, bool enabled = true) { list.append({text, std::move(run), enabled}); };
     auto line = [&] { list.append(Action{}); };
+    if (p.ofMusic()) return musicActions(p);
     auto upDown = [&] {
         for (const int by : {-1, 1})
             add(by < 0 ? "Move up" : "Move down", [=, this] { moveBy(doc_, p, kind, effect, by); }, canMoveBy(doc_, p, kind, effect, by));
@@ -270,6 +271,7 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
         const auto path = askName("New sound definition", "Path", folder + "new", "Folders are part of it: /folder/name.");
         if (path) createDefinition(doc_, *path, {});
     };
+    if (p.ofMusic()) return musicActions(p);
     if (p.kind == FmodPlace::Group) {
         if (i >= 0) {
             add("New simple event…", [=, this] {

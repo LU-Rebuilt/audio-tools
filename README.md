@@ -181,6 +181,7 @@ Open a `.fev`, or a folder of them: `res/audio`, or the client's own folder. The
 | Search | By name, over the whole project |
 | Read every setting | With FMOD Designer's names and units. Numbers that Designer does not show are under "As stored in the file" |
 | Play an event | Play (F5), a slider for the distance and one for each parameter. Key off lets go of a sustain point |
+| Play the music | Select a cue or theme, then Begin (F5). More under "Interactive music" below |
 | Play a sound | Any sample of a bank, sound definition or music segment |
 | Change a setting | Double-click its value. With several events, categories or sound definitions selected (Ctrl or Shift), the change goes to all of them |
 | Create, copy, rename, move, delete | Right-click an entry of the project or of its settings, or press Edit |
@@ -197,9 +198,10 @@ The program decodes the banks' MPEG and PCM samples, all that LU's banks hold, b
 **Settings that can be changed:**
 - Events: volume, pitch and their randomization, priorities, max playbacks and what happens beyond them, 2D or 3D with all 3D settings, sound cone, speaker levels, reverb levels, fade times, spawn intensity, oneshot.
 - Parameters: range, velocity, seek speed, loop mode, key off on silence. Layers: priority. Sounds on a layer: start, length, start and loop mode, autopitch, fine tune, volume.
+- Interactive music: volume and reverb; see below.
 - Categories: volume, pitch, max playbacks. Sound definitions: play mode, spawn times and counts, volume, pitch and their randomization, trigger delay, position randomization, and the weight of each waveform.
 
-Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: interactive music, reverbs, what a bank says about itself, and the few settings of effects besides their curves, parameter and mute. Names, categories, user properties and definitions of sounds have their own commands in the menu.
+Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: reverbs, what a bank says about itself, and the few settings of effects besides their curves, parameter and mute. Names, categories, user properties and definitions of sounds have their own commands in the menu.
 
 **Creating and arranging.** Each of these is one step to undo:
 
@@ -229,12 +231,11 @@ New objects have the settings that FMOD Designer gives them. What points to an o
 
 **What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves, pan, FMOD's simple lowpass and the speaker levels; the volume and direction of 3D events. Two sliders set where the event is.
 
-How these work was measured: test projects and a sample of LU's own events were played by the game's version of FMOD, and level, pitch and timing compared with this program. Stereo speakers are assumed.
+How this was measured: test projects and a sample of LU's own events were played by the game's version of FMOD, and level, pitch and timing compared with this program. Stereo speakers are assumed.
 
 **What it does not.** One event plays at a time, so limits on how many may play at once have no effect. Anything else that is missing or simplified is listed for each event, under "Not played", "Approximated" and "Position in the world". The main ones:
 - Effects other than the simple lowpass, such as echo and reverb; spawn intensity.
 - Sounds that the game supplies itself, and oscillators.
-- Interactive music plays one segment at a time, without links, transitions and themes.
 
 **Position in the world.** What the place of a 3D event does beyond distance and direction has a list of its own, with only what the event's settings can make audible:
 - The sound cone, scattered positions and the speaker spread.
@@ -242,6 +243,38 @@ How these work was measured: test projects and a sample of LU's own events were 
 - Occlusion. Most of LU's 3D events have a curve for it over the distance, and it makes them quieter here. FMOD can muffle them instead, if the game switches that on; a file does not say so.
 
 Some events are silent up close, because their first sound starts further away. The window says from which distance.
+
+#### Interactive music
+
+![A theme of the client's music, with its segments and links, while it plays](docs/images/audio-editor-music.png)
+
+A `.fev` can hold music that changes with the game, such as the client's `Music_Global`. The game begins and ends **cues**. A cue plays a **theme**, which is made of **segments** of sound, and **links** say which segment can follow which, and when. A **parameter** such as Intensity decides between them.
+
+**Seeing it.** Under "Interactive music" are the cues, themes with their segments and links, parameters, timelines and scenes. For everything in a theme, the program draws the theme: a triangle marks where it can start, a dashed arrow has a condition. A click on a segment or an arrow selects it. A `.fev` does not store the names of themes and segments, so they are called after their cue or first file, with their number.
+
+**Playing it.** Select a cue or theme and press Begin. End, Prompt and the parameters do what the game can do, and more cues can begin while others play. The drawing shows where the music is. It keeps playing while you look at other parts of it.
+
+**Changing it.** Double-click a setting, or right-click. Each is one step to undo:
+
+| Object | You can |
+|---|---|
+| Cues | create, rename, duplicate, delete, choose the theme |
+| Themes | create, duplicate with their segments, delete; set playback, default transition, timeout, crossfade and synchronization; choose start and end segments, their order and conditions |
+| Segments | create, duplicate, move to another theme, delete; set tempo, time signature, beats to synchronize on, play mode and timeline; add, swap, reorder and remove files |
+| Links | create, delete, change the target, condition, order, and whether they act at the segment's end, on a bar or on a beat |
+| Parameters, timelines | create, delete; rename parameters |
+
+A segment's files are sounds of a bank: add a new sound to a bank first. The length of a segment follows from its longest file, in whole beats. **The game finds cues and parameters by name or number**, so what it asks for does not play any more once it is renamed or deleted; the program warns first. It also lists what uses an object before deleting it.
+
+How the music goes on was measured like the events: the order of segments, the times and the fades are those of the game's version of FMOD, in test projects and in LU's own music. Assumed are:
+- the exact order of random playlists;
+- how long a waiting transition holds in unusual cases, such as several themes that wait at once.
+
+**What it does not:**
+- give themes and segments names of their own, because the file has no place for them;
+- change links by dragging in the drawing;
+- change scenes, other than the theme of each cue;
+- set the play modes that only newer versions of FMOD have.
 
 ### ndaudio_dump
 
@@ -282,7 +315,7 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
 - `LU_DOWNGRADE_DIR=<folder of Designer 4.36+ FEVs>`: `fev_downgrade --dir` converts every file.
 - `LU_SEQ_DIR=<a client's res/audio/scripts>`: every `.seq` saves byte for byte and plays.
-- `LU_FMOD_DIR=<a client's res/audio>`: every sample of every `.fsb` decodes, every `.fev` writes back byte for byte, and every event plays, without a device. An event that stays silent must have a reason in its data. On copies, every setting of every object is changed and undone, and one sound of every bank is replaced with PCM, `.mp2` and `.mp3`, saved and read again; what was not changed must be the same. Objects of every kind are created, renamed, moved and deleted in every project, and a sound is added to every bank and taken out again. This takes minutes: `LU_FMOD_PART=2/3` runs the second of three parts, so that they can run side by side, and `LU_FMOD_LOG=<file>` gets a line about each event.
+- `LU_FMOD_DIR=<a client's res/audio>`: every sample of every `.fsb` decodes, every `.fev` writes back byte for byte, and every event plays, without a device. An event that stays silent must have a reason in its data. On copies, every setting of every object is changed and undone, and one sound of every bank is replaced with PCM, `.mp2` and `.mp3`, saved and read again; what was not changed must be the same. Objects of every kind are created, renamed, moved and deleted in every project, and a sound is added to every bank and taken out again. Interactive music is changed in the same way, and every cue begins once. This takes minutes: `LU_FMOD_PART=2/3` runs the second of three parts, so that they can run side by side, and `LU_FMOD_LOG=<file>` gets a line about each event.
 
 `LU_AUDIO_OUTPUT=none` lets the LU Audio Editor run in silence, on a machine without a sound device.
 

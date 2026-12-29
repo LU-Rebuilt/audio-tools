@@ -2,6 +2,7 @@
 // The settings of an FMOD project that can be shown in FMOD Designer's units and changed: where
 // each is stored, its unit, and the values it can have.
 
+#include "fmod/fdp/fdp_music.h"
 #include "fmod/fev/fev_types.h"
 
 #include <QList>
@@ -20,6 +21,10 @@ struct FmodObject {
     lu::assets::FevSoundDefinition* definition = nullptr;
     lu::assets::FevSoundDefinitionConfig* config = nullptr;  // the definition's
     int part = -1, sound = -1;
+    lu::assets::FdpMusic* music = nullptr;                   // for its own settings
+    lu::assets::FdpMusicTheme* theme = nullptr;
+    lu::assets::FdpMusicSegment* segment = nullptr;
+    lu::assets::FdpMusicLink* link = nullptr;
 };
 
 enum class Unit { Text, Gain, Loss, Octaves, Decibels, Ms, Seconds, Degrees, Hertz, Choice };

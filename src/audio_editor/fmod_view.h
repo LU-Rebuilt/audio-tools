@@ -16,14 +16,19 @@
 
 class QCheckBox;
 class QFormLayout;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSlider;
 class QTreeWidget;
 class QTreeWidgetItem;
+class QScrollArea;
 
 namespace audio_editor {
+
+class MusicMap;
+class MusicPlayer;
 
 class FmodView : public DocumentView {
     Q_OBJECT
@@ -39,6 +44,8 @@ public:
     void save(const QString& path) override;
 
     QTreeWidget* tree() const { return tree_; }
+    MusicMap* map() const { return map_; }
+    MusicPlayer* music() const { return music_; }
     void replaceSound();
     void exportSound();
 
@@ -50,6 +57,8 @@ public:
     std::function<std::optional<QString>(const QString& title, const QString& label, const QString& now, const QString& note)> askName;
     std::function<int(const QString& title, const QString& label, const QStringList& list, int now)> askChoice;
     std::function<bool(const QString& title, const QString& text, const QStringList& list, const QString& button)> askWarning;
+    std::function<std::optional<std::vector<lu::assets::FdpMusicCondition>>(const QString& title, const lu::assets::FdpMusic& music, const std::vector<lu::assets::FdpMusicCondition>& now)> askCondition;
+    std::function<std::optional<uint32_t>(const QString& title, int beats, uint32_t now)> askSteps;
     std::function<std::optional<std::vector<lu::assets::FevUserProperty>>(const QString& title, const std::vector<lu::assets::FevUserProperty>& now)> askUserProperties;
     std::function<std::optional<std::vector<lu::assets::FevEffectEnvelopePoint>>(const CurveQuestion&)> askCurve;
     std::function<Encode(const QString& file, const QString& bank, MpegSettings&)> askEncoding;
@@ -78,6 +87,15 @@ private:
     void attempt(const std::function<void()>& run);
     QList<Action> projectActions(const QTreeWidgetItem* item);
     QList<Action> partActions(const FmodPlace& place, const QString& kind, int effect);
+    // music_view.cpp
+    void musicProperties(const FmodPlace& place, QList<Property>& list) const;
+    void showMusic(const FmodPlace& place);
+    void pick(const FmodPlace& place);
+    int chooseSample(const QString& title, std::string& bank, uint32_t& sample);  // -1: none
+    void askMusic(const FmodPlace& place, const QString& what);
+    QList<Action> musicActions(const FmodPlace& place);
+    void playSound();  // not the music
+    void stopSound();
     void editCurve(const FmodPlace& place, int effect);
     QList<int> selectedEvents() const;
     void chooseCategory(const QList<int>& events);
@@ -117,12 +135,17 @@ private:
     QLabel* found_;
     QLabel* unsaved_;
     QLabel* title_;
-    QWidget* listen_;
+    QGroupBox* listen_;
     QPushButton* play_;
     QPushButton* keyOff_;
     QCheckBox* loop_;
     QLabel* state_;
     QLabel* notes_;
+    QScrollArea* noteArea_;
+    QScrollArea* mapArea_;
+    MusicMap* map_;
+    MusicPlayer* music_;
+    bool mapStale_ = false;
     QFormLayout* sliderForm_;
     QTreeWidget* properties_;
     QLabel* hint_;

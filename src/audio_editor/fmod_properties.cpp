@@ -25,7 +25,7 @@ const QSet<QString>& storedNumbers() {
     static const QSet<QString> names = {
         "mode flags", "event flags", "flags", "flags 2", "simple event word", "category count", "effect index", "fade in flag",
         "fade out flag", "volume randomization method", "pitch randomization method", "envelopes", "checksum (its list of samples)",
-        "max instances", "parent effect", "enabled"};
+        "max instances", "parent effect", "enabled", "own transition"};
     return names;
 }
 
@@ -78,6 +78,11 @@ Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
             const uint32_t m = value.toUInt(&bits);
             p.children.append(entry(kind, "loop mode", loopMode(value)));
             p.children.append(entry(kind, "autopitch follows", bits && (m & 0x200) ? "the layer's" : "the event's primary"));
+            continue;
+        }
+        if (kind == "segment" && name == "time signature") {
+            p.children.append(entry(kind, "beats", value.section('/', 0, 0)));
+            p.children.append(entry(kind, "beat value", value.section('/', 1)));
             continue;
         }
         if (kind == "sound" && name == "autopitch parameter") {
