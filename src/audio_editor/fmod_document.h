@@ -12,14 +12,17 @@
 
 #include <QStringList>
 
+#include <functional>
+
 namespace audio_editor {
 
 // An object of the project by its place, counted through all groups or categories in the order
-// of the file. `part` and `sound` are FmodObject's.
+// of the file. `part` and `sound` are FmodObject's. Groups count with the one around them first.
 struct FmodPlace {
-    enum Kind { Nothing, Event, Category, Definition } kind = Nothing;
+    enum Kind { Nothing, Event, Category, Definition, Group, Bank } kind = Nothing;
     int index = 0;
     int part = -1, sound = -1;
+    bool operator==(const FmodPlace&) const = default;
 };
 
 // Another sound for a sample, before it is put in.
@@ -62,10 +65,36 @@ public:
     // with the value, and then does nothing.
     QString set(const QList<FmodPlace>& places, const Setting& setting, double stored);
 
+    // Creates, deletes, moves or renames objects, as one step to undo (fmod_objects.h has the
+    // operations). `change` gets a copy of the project and can change banks(); then the counts
+    // and tables of the file are brought in line. It returns the object to show afterwards.
+    // `before`: the one to show after undo. When it throws, nothing changes.
+    using Change = std::function<FmodPlace(lu::assets::FevFile&)>;
+    using Samples = std::vector<std::tuple<std::string, uint32_t, BankSample>>;  // bank, place
+    // `samples` are put in first, for those at their places.
+    void edit(const QString& what, const FmodPlace& before, const Change& change, const Samples& samples = {});
+    // Counts up when places can have changed. shown() is the object the last such step was about.
+    int structure() const { return structure_; }
+    FmodPlace shown() const { return focus_; }
+
+    size_t eventCount() const { return events_.size(); }
+    const lu::assets::FevEvent& event(int index) const { return *events_.at(size_t(index)); }
+    QString eventPath(int index) const { return eventPaths_.at(size_t(index)); }
+    size_t groupCount() const { return groups_.size(); }
+    const lu::assets::FevEventGroup& group(int index) const { return *groups_.at(size_t(index)); }
+    QString groupPath(int index) const { return groupPaths_.at(size_t(index)); }
+    size_t categoryCount() const { return categories_.size(); }
+    const lu::assets::FevEventCategory& category(int index) const { return *categories_.at(size_t(index)); }
+    // As events name it: "SFX/Creatures"; the first one is "master".
+    QString categoryPath(int index) const { return categoryPaths_.at(size_t(index)); }
+
     // Reads a sound file for a sample. MPEG audio stays as it is when the bank can have it,
     // everything else becomes 16-bit PCM. Throws std::exception with the reason.
-    SoundSwap planSwap(const std::string& bank, uint32_t index, const QString& file);
+    // `shownName`: when `file` was made from another one.
+    SoundSwap planSwap(const std::string& bank, uint32_t index, const QString& file, const QString& shownName = {});
     void swap(const SoundSwap& swap);
+    // All other MPEG samples of a bank as 16-bit PCM.
+    Samples asPcm(const std::string& bank, std::optional<uint32_t> but = {});
     // The events, sound definitions and music segments that play a sample.
     QStringList users(const std::string& bank, uint32_t index);
 
@@ -76,6 +105,7 @@ public:
     std::vector<lu::assets::FmodChange> changes() const;
     struct SampleChange { std::string bank; uint32_t index; lu::assets::FsbSampleHeader before, after; bool reencoded; };
     std::vector<SampleChange> sampleChanges() const;
+    lu::assets::FevFile savedProject() const;  // as the file has it
     bool projectChanged() const { return bytes() != saved_; }
 
     // The files that save() would write. In another folder the banks that did not change stay
@@ -94,9 +124,13 @@ signals:
 
 private:
     friend class FmodEdit;
+    friend class StructureEdit;
     struct Pieces;
+    struct State;
     FmodDocument(const QString& path, lu::assets::FevFile fev, FsbBanks banks, const QByteArray& saved);
     void put(const Pieces& pieces);
+    void put(const State& state);
+    void listObjects();
     void readMusic();
     FmodObject object(const FmodPlace& place) const;
 
@@ -106,8 +140,18 @@ private:
     QByteArray saved_;  // the .fev as the file has it
     std::vector<lu::assets::FevEvent*> events_;
     std::vector<QString> eventPaths_;
+    std::vector<lu::assets::FevEventGroup*> groups_;
+    std::vector<QString> groupPaths_;
     std::vector<lu::assets::FevEventCategory*> categories_;
+    std::vector<QString> categoryPaths_;
+    int structure_ = 0;
+    FmodPlace focus_;
 };
+
+// A sound file as a bank can store it: MPEG as it is if `plays` says the bank can have it, else
+// 16-bit PCM. Says in `notes` what was done. Throws std::exception with the reason.
+lu::assets::FsbSound soundFor(const QString& file, const QString& shownName, const std::function<bool(const lu::assets::FsbSound&)>& plays,
+                              QStringList& notes);
 
 // Whether a folder belongs to an installed game, so that files in it are not overwritten by accident.
 bool inGameFolder(const QString& path);

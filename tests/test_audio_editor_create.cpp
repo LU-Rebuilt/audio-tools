@@ -1,0 +1,449 @@
+// Tests of creating, moving and deleting objects of FMOD projects in the LU Audio Editor.
+
+#include "fmod_edit_fixtures.h"
+#include "fmod_objects.h"
+#include "sound_encoder.h"
+
+#include "fmod/fev/fev_edit.h"
+
+#include <QUndoStack>
+
+#include <set>
+
+using namespace audio_editor;
+using namespace fmod_samples;
+using namespace fmod_fixtures;
+
+namespace {
+
+// What fmod_diff() says, one line each.
+QStringList differences(const FevFile& a, const FevFile& b) {
+    QStringList out;
+    for (const auto& c : fmod_diff(fmod_tree(a), fmod_tree(b))) {
+        const QString what = c.type == FmodChange::Type::Added ? "+" : c.type == FmodChange::Type::Removed ? "-" : c.type == FmodChange::Type::Reordered ? "~" : "";
+        out << what + QString::fromStdString(c.object + (c.field.empty() ? "" : ": " + c.field));
+    }
+    return out;
+}
+
+class Create : public Edit {
+protected:
+    // One step that undo and redo take back and forth to the byte, and whose file reads back the same.
+    template <class F> QStringList step(const F& change) {
+        const QByteArray before = doc->bytes();
+        const int steps = doc->undoStack().index();
+        change();
+        EXPECT_EQ(doc->undoStack().index(), steps + 1);
+        const QByteArray after = doc->bytes();
+        EXPECT_NE(before, after);
+        const FevFile there = reopened(after);
+        EXPECT_TRUE(fmod_diff(fmod_tree(there), fmod_tree(doc->fev())).empty());
+        const auto wrote = fev_write(there);
+        EXPECT_TRUE(std::equal(wrote.begin(), wrote.end(), bytesOf(after).begin(), bytesOf(after).end()));
+        doc->undoStack().undo();
+        EXPECT_EQ(doc->bytes(), before);
+        doc->undoStack().redo();
+        EXPECT_EQ(doc->bytes(), after);
+        // The counts in the file are those of its content.
+        const auto counted = fev_manifest_counts(doc->fev());
+        for (const auto& m : doc->fev().manifest) EXPECT_EQ(m.value, counted.at(m.type)) << int(m.type);
+        return differences(reopened(before), there);
+    }
+    const FevEvent& find(const char* path) {
+        for (size_t i = 0; i < doc->eventCount(); ++i)
+            if (doc->eventPath(int(i)) == path) return doc->event(int(i));
+        throw std::runtime_error(std::string("no event ") + path);
+    }
+    // The definition that a sound of an event plays.
+    std::string plays(const char* path, size_t layer = 0, size_t sound = 0) {
+        return doc->fev().sound_definitions.at(find(path).layers.at(layer).sound_instances.at(sound).sound_definition_index).name;
+    }
+    void setUpGroups() {
+        createGroup(*doc, 0, "Second");  // groups are now 0 Root, 1 Effects, 2 Second
+        doc->undoStack().clear();
+    }
+    QString fails(const std::function<void()>& f) {
+        const QByteArray before = doc->bytes();
+        const int steps = doc->undoStack().index();
+        QString why;
+        try { f(); } catch (const std::exception& e) { why = e.what(); }
+        EXPECT_FALSE(why.isEmpty());
+        EXPECT_EQ(doc->bytes(), before);
+        EXPECT_EQ(doc->undoStack().index(), steps);
+        return why;
+    }
+};
+
+} // namespace
+
+TEST_F(Create, Groups) {
+    EXPECT_EQ(step([&] { createGroup(*doc, 0, "Second"); }), QStringList{"+event group Root / event group Second"});
+    EXPECT_EQ(doc->groupPath(doc->shown().index), "Root/Second");
+    step([&] { createGroup(*doc, -1, "Top"); });
+    EXPECT_EQ(doc->groupPath(3), "Top");
+    step([&] { moveGroup(*doc, 1, 3); });  // Effects
+    EXPECT_EQ(doc->groupPath(doc->shown().index), "Top/Effects");
+    EXPECT_EQ(find("Top/Effects/Hum").layers.size(), 1u);
+    step([&] { duplicateGroup(*doc, doc->shown().index); });
+    EXPECT_EQ(doc->groupPath(doc->shown().index), "Top/Effects 2");
+    EXPECT_NE(std::memcmp(find("Top/Effects/Hum").guid, find("Top/Effects 2/Hum").guid, 16), 0);
+    EXPECT_EQ(plays("Top/Effects 2/Hum"), "/Tone");
+    step([&] { renameGroup(*doc, doc->shown().index, "Other"); });
+    EXPECT_EQ(find("Top/Other/Bang").name, "Bang");
+    step([&] { moveBy(*doc, doc->shown(), {}, -1, -1); });
+    EXPECT_EQ(doc->groupPath(doc->shown().index), "Top/Other");
+    EXPECT_EQ(doc->fev().event_groups[1].subgroups[0].name, "Other");
+    step([&] { deleteGroup(*doc, doc->shown().index); });
+    EXPECT_EQ(doc->eventCount(), 2u);
+    fails([&] { moveGroup(*doc, 2, 3); });  // Top into Effects
+    fails([&] { createGroup(*doc, -1, "root"); });
+    while (doc->undoStack().canUndo()) doc->undoStack().undo();
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, Events) {
+    setUpGroups();
+    EXPECT_EQ(step([&] { createEvent(*doc, 2, "One", 1); }), QStringList{"+event group Root / event group Second / event One"});
+    const FevEvent one = find("Root/Second/One");
+    EXPECT_EQ(one.event_type, FevEventType::SIMPLE);
+    EXPECT_EQ(one.category, "master");
+    EXPECT_EQ(one.guid[7] >> 4, 4);  // random
+    EXPECT_EQ(one.guid[8] >> 6, 2);
+    EXPECT_EQ(plays("Root/Second/One"), "/a/Both");
+    step([&] { createEvent(*doc, 2, "Many", -1); });
+    EXPECT_EQ(find("Root/Second/Many").event_type, FevEventType::COMPLEX);
+    EXPECT_EQ(find("Root/Second/Many").layers.size(), 1u);
+    // Bang 0, Hum 1, One 2, Many 3
+    step([&] { duplicateEvent(*doc, 1); });
+    EXPECT_EQ(doc->eventPath(doc->shown().index), "Root/Effects/Hum 2");
+    EXPECT_EQ(plays("Root/Effects/Hum 2"), "/Tone");
+    EXPECT_EQ(step([&] { renameEvent(*doc, 2, "Buzz"); }).filter("event Buzz").size(), 1);
+    step([&] { moveEvents(*doc, {0, 2}, 2); });
+    EXPECT_EQ(doc->eventPath(1), "Root/Second/One");
+    EXPECT_EQ(doc->eventPath(3), "Root/Second/Bang");
+    EXPECT_EQ(doc->eventPath(4), "Root/Second/Buzz");
+    step([&] { moveBy(*doc, {FmodPlace::Event, 4}, {}, -1, -1); });
+    EXPECT_EQ(doc->eventPath(3), "Root/Second/Buzz");
+    EXPECT_FALSE(canMoveBy(*doc, {FmodPlace::Event, 1}, {}, -1, -1));
+    step([&] { deleteEvents(*doc, {0, 3}); });
+    EXPECT_EQ(doc->eventCount(), 3u);
+    EXPECT_EQ(fails([&] { createEvent(*doc, 2, "one", 0); }), "There is already an event with the name one here.");
+    fails([&] { createEvent(*doc, 2, "a/b", 0); });
+    fails([&] { createEvent(*doc, 2, "", 0); });
+    fails([&] { renameEvent(*doc, 0, "Bang"); });
+}
+
+TEST_F(Create, EventsAreOtherwiseLikeTheOthers) {
+    // Deleting an event and making the same one again gives the same file, but for the GUID.
+    const FevEvent bang = ev(0);
+    deleteEvents(*doc, {0});
+    createEvent(*doc, 1, "Bang", 0);
+    moveBy(*doc, doc->shown(), {}, -1, -1);
+    FevFile f = doc->fev();
+    auto& made = f.event_groups[0].subgroups[0].events[0];
+    EXPECT_EQ(made.name, "Bang");
+    EXPECT_NE(std::memcmp(made.guid, bang.guid, 16), 0);
+    std::memcpy(made.guid, bang.guid, 16);
+    made.category = bang.category;
+    // The test project's events have a few settings that are not Designer's.
+    for (const auto& d : differences(reopened(original), f)) EXPECT_TRUE(d.startsWith("event group Root / event group Effects / event Bang: ")) << d.toStdString();
+}
+
+TEST_F(Create, LayersAndSounds) {
+    step([&] { createLayer(*doc, 1); });
+    EXPECT_EQ(ev(1).layers[1].control_parameter_index, 0);
+    step([&] { createSound(*doc, 1, 1, 0); });
+    step([&] { createSound(*doc, 1, 1, 1); });
+    EXPECT_EQ(plays("Root/Effects/Hum", 1, 1), "/a/Both");
+    step([&] { duplicateSound(*doc, 1, 1, 0); });
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 1, 2}, "sound", -1, -1); });
+    EXPECT_EQ(plays("Root/Effects/Hum", 1, 1), "/a/Both");
+    step([&] { moveSound(*doc, 1, 1, 1, 0); });
+    EXPECT_EQ(plays("Root/Effects/Hum", 0, 1), "/a/Both");
+    step([&] { setSoundDefinition(*doc, 1, 0, 1, 2); });
+    step([&] { deleteSound(*doc, 1, 1, 0); });
+    EXPECT_EQ(ev(1).layers[1].sound_instances.size(), 1u);
+    step([&] { duplicateLayer(*doc, 1, 0); });
+    EXPECT_EQ(ev(1).layers.size(), 3u);
+    EXPECT_EQ(ev(1).parameters[0].envelope_count, 4u);
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 2}, "layer", -1, -1); });
+    EXPECT_EQ(ev(1).layers[1].sound_instances.size(), 1u);
+    step([&] { setLayerParameter(*doc, 1, 1, -1); });
+    step([&] { deleteLayer(*doc, 1, 0); });
+    EXPECT_EQ(ev(1).parameters[0].envelope_count, 2u);
+    fails([&] { deleteLayer(*doc, 0, 0); });
+    while (doc->undoStack().canUndo()) doc->undoStack().undo();
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, SimpleEventsGrow) {
+    ASSERT_EQ(ev(0).event_type, FevEventType::SIMPLE);
+    step([&] { createLayer(*doc, 0); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::COMPLEX);
+    EXPECT_EQ(ev(0).layers[0].layer_flags[0], 2);
+    step([&] { deleteLayer(*doc, 0, 1); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::SIMPLE);
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, OverlappingSoundsFade) {
+    createSound(*doc, 1, 0, 0);
+    ASSERT_EQ(doc->set({{FmodPlace::Event, 1, 0, 0}}, setting("sound", "length"), 0.5), "");
+    ASSERT_EQ(doc->set({{FmodPlace::Event, 1, 0, 1}}, setting("sound", "length"), 0.5), "");
+    ASSERT_EQ(doc->set({{FmodPlace::Event, 1, 0, 1}}, setting("sound", "start"), 0.25), "");
+    EXPECT_FLOAT_EQ(ev(1).layers[0].sound_instances[0].fade_out_length, 0.5f);
+    EXPECT_FLOAT_EQ(ev(1).layers[0].sound_instances[1].fade_in_length, 0.5f);
+    EXPECT_FLOAT_EQ(ev(1).layers[0].sound_instances[0].fade_in_length, -1.0f);
+}
+
+TEST_F(Create, Parameters) {
+    step([&] { createParameter(*doc, 1, "speed"); });
+    EXPECT_EQ(ev(1).parameters[1].maximum_value, 1);
+    EXPECT_EQ(fev_primary(ev(1)), 0);
+    step([&] { setEffectParameter(*doc, 1, 0, 0, 1); });
+    EXPECT_EQ(ev(1).parameters[1].envelope_count, 1u);
+    step([&] { makePrimary(*doc, 1, 1); });
+    EXPECT_EQ(fev_primary(ev(1)), 1);
+    step([&] { renameParameter(*doc, 1, 1, "rate"); });
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 1}, "parameter", -1, -1); });
+    EXPECT_EQ(ev(1).parameters[0].name, "rate");
+    EXPECT_EQ(ev(1).layers[0].control_parameter_index, 1);
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[0].control_parameter_index, 0);
+    step([&] { deleteParameter(*doc, 1, 0); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), 1u);  // its curve went too
+    EXPECT_EQ(ev(1).layers[0].control_parameter_index, 0);
+    fails([&] { createParameter(*doc, 1, "(distance)"); });
+}
+
+TEST_F(Create, Effects) {
+    const auto& types = fev_effect_types();
+    for (size_t t = 1; t < types.size(); ++t) {
+        if (std::string(types[t].name) == "FMOD Lowpass Simple") {
+            fails([&] { createEffect(*doc, 1, 0, int(t), 0); });  // is there
+            continue;
+        }
+        const size_t before = ev(1).layers[0].effect_envelopes.size();
+        step([&] { createEffect(*doc, 1, 0, int(t), 0); });
+        EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), before + types[t].curves.size());
+    }
+    // Volume, Lowpass, Pitch, Pan, Pan Level, Occlusion (2), Highpass (2)
+    step([&] { setCurve(*doc, 1, 0, 2, {{0, 0.5f, FevCurveShape::LINEAR}, {0.25f, 0.75f, FevCurveShape::LOG}, {1, 0, FevCurveShape::FLAT_ENDED}}); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[2].points.size(), 3u);
+    step([&] { setEffectMuted(*doc, 1, 0, 6, true); });
+    EXPECT_TRUE(ev(1).layers[0].effect_envelopes[5].envelope_flags & 1);
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 6, -1); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[4].envelope_flags, 0x2005u);
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[5].parent_envelope_index, 4);
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 5, 1); });
+    step([&] { deleteEffect(*doc, 1, 0, 6); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), 7u);
+    EXPECT_EQ(ev(1).parameters[0].envelope_count, 7u);
+    fails([&] { setCurve(*doc, 1, 0, 0, {}); });
+    fails([&] { setCurve(*doc, 1, 0, 0, {{0.5f, 1}}); });
+    fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}, {0.5f, 2}}); });
+    fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}, {0.5f, 1}, {0.4f, 1}}); });
+}
+
+TEST_F(Create, CurvesOfUncertainMeaningStay) {
+    FevFile f = project();
+    f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[0].envelope_flags = 0x1004;  // Spawn Intensity
+    load(f);
+    EXPECT_FALSE(fixedCurve(*doc, 1, 0, 0).isEmpty());
+    EXPECT_TRUE(fixedCurve(*doc, 1, 0, 1).isEmpty());
+    fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}}); });
+}
+
+TEST_F(Create, SoundDefinitions) {
+    const auto flat = [&] { return std::vector<FevWaveform>{waveformFor(*doc, "Test_Bank", 0)}; };
+    EXPECT_EQ(step([&] { createDefinition(*doc, "/a/New", flat()); }), QStringList{"+sound definition /a/New"});
+    EXPECT_EQ(doc->shown().index, 2);  // behind the others of its folder
+    EXPECT_EQ(plays("Root/Effects/Hum"), "/Tone");
+    EXPECT_EQ(std::get<FevWavetableParams>(doc->fev().sound_definitions[2].waveforms[0].params).filename, "sounds/Flat.wav");
+    step([&] { createDefinition(*doc, "/a/b/Deep", {}); });
+    EXPECT_EQ(doc->shown().index, 0);
+    EXPECT_EQ(plays("Root/Effects/Bang"), "/a/Flat");
+    step([&] { renameDefinition(*doc, 1, "/z/Flat"); });
+    EXPECT_EQ(plays("Root/Effects/Bang"), "/z/Flat");
+    EXPECT_EQ(plays("Root/Effects/Hum"), "/Tone");
+    step([&] { duplicateDefinition(*doc, doc->shown().index); });
+    EXPECT_EQ(doc->fev().sound_definitions[size_t(doc->shown().index)].name, "/z/Flat 2");
+    step([&] { renameFolder(*doc, "/a/", "/z/x/"); });
+    EXPECT_EQ(definitionsIn(*doc, "/a/").size(), 0);
+    EXPECT_EQ(definitionsIn(*doc, "/z/x/").size(), 3);
+    EXPECT_EQ(plays("Root/Effects/Bang"), "/z/Flat");
+    step([&] { moveDefinitions(*doc, definitionsIn(*doc, "/z/x/"), "/"); });
+    EXPECT_EQ(definitionsIn(*doc, "/z/").size(), 2);
+    fails([&] { renameFolder(*doc, "/z/", "/z/y/"); });
+    fails([&] { createDefinition(*doc, "/TONE", {}); });
+    fails([&] { createDefinition(*doc, "x", {}); });
+    fails([&] { createDefinition(*doc, "/x/", {}); });
+    const auto z = definitionsIn(*doc, "/z/");
+    EXPECT_EQ(definitionUsers(*doc, z), QStringList{"Event Root/Effects/Bang"});
+    step([&] { deleteDefinitions(*doc, z); });
+    EXPECT_TRUE(find("Root/Effects/Bang").layers[0].sound_instances.empty());
+    EXPECT_EQ(plays("Root/Effects/Hum"), "/Tone");
+    while (doc->undoStack().canUndo()) doc->undoStack().undo();
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, Waveforms) {
+    step([&] { createWaveform(*doc, 0, "test_bank", 2); });
+    EXPECT_EQ(doc->shown(), (FmodPlace{FmodPlace::Definition, 0, 1}));
+    const auto& t = std::get<FevWavetableParams>(doc->fev().sound_definitions[0].waveforms[1].params);
+    EXPECT_EQ(t.filename, "sounds/Tone.wav");
+    EXPECT_EQ(t.bank_name, "Test_Bank");
+    EXPECT_EQ(t.length_ms, lengths[2]);
+    step([&] { createSilence(*doc, 0); });
+    step([&] { moveBy(*doc, {FmodPlace::Definition, 0, 2}, {}, -1, -1); });
+    EXPECT_EQ(doc->fev().sound_definitions[0].waveforms[1].type, FevWaveformType::DONT_PLAY);
+    step([&] { deleteWaveform(*doc, 0, 0); });
+    EXPECT_EQ(doc->fev().sound_definitions[0].waveforms.size(), 2u);
+}
+
+TEST_F(Create, Categories) {
+    // master 0, SFX 1
+    step([&] { createCategory(*doc, 1, "Creatures"); });
+    EXPECT_EQ(doc->categoryPath(2), "SFX/Creatures");
+    step([&] { setCategory(*doc, {1}, 2); });
+    EXPECT_EQ(ev(1).category, "SFX/Creatures");
+    step([&] { renameCategory(*doc, 1, "Sounds"); });
+    EXPECT_EQ(ev(1).category, "Sounds/Creatures");
+    EXPECT_EQ(ev(0).category, "Sounds");
+    EXPECT_EQ(categoryUsers(*doc, 1).size(), 2);
+    step([&] { createCategory(*doc, 0, "music"); });
+    step([&] { moveBy(*doc, doc->shown(), {}, -1, -1); });
+    EXPECT_EQ(doc->categoryPath(1), "music");
+    fails([&] { renameCategory(*doc, 1, "x"); });
+    fails([&] { deleteCategory(*doc, 1); });
+    fails([&] { deleteCategory(*doc, 0); });
+    step([&] { deleteCategory(*doc, 3); });
+    EXPECT_EQ(ev(1).category, "Sounds");
+    step([&] { deleteCategory(*doc, 2); });
+    EXPECT_EQ(ev(1).category, "master");
+    step([&] { setCategory(*doc, {0, 1}, 1); });
+    EXPECT_EQ(ev(0).category, "music");
+}
+
+TEST_F(Create, UserProperties) {
+    std::vector<FevUserProperty> p{{"count", FevUserPropertyType::INTEGER, uint32_t(7)},
+                                   {"share", FevUserPropertyType::FLOAT, 0.5f},
+                                   {"note", FevUserPropertyType::STRING, std::string("a b")}};
+    step([&] { setUserProperties(*doc, event(0), p); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::COMPLEX);
+    EXPECT_EQ(std::get<std::string>(ev(0).user_properties[2].value), "a b");
+    step([&] { setUserProperties(*doc, {FmodPlace::Group, 1}, p); });
+    p.push_back(p[0]);
+    fails([&] { setUserProperties(*doc, event(1), p); });
+    step([&] { setUserProperties(*doc, event(0), {}); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::SIMPLE);
+}
+
+TEST_F(Create, SoundsInTheBank) {
+    const auto flat = doc->banks().sample("Test_Bank", 0).audio;
+    auto a = planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "Loud.wav");
+    EXPECT_FALSE(a.wholeBank);
+    EXPECT_EQ(a.source, "sounds/Loud.wav");
+    step([&] { addSound(*doc, a, "/Loud"); });
+    const auto& samples = doc->banks().header("Test_Bank").samples;
+    ASSERT_EQ(samples.size(), 4u);
+    EXPECT_EQ(samples[1].name, "Loud");  // between Flat and Quiet
+    EXPECT_EQ(samples[2].name, "Quiet");
+    EXPECT_EQ(std::get<FevWavetableParams>(doc->fev().sound_definitions[1].waveforms[1].params).bank_sample_index, 2u);
+    EXPECT_EQ(doc->filesToSave(doc->path()).size(), 2);
+    EXPECT_EQ(doc->banks().added("Test_Bank"), std::vector<uint32_t>{1});
+    fails([&] { planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "loud.ogg"); });
+    doc->undoStack().undo();
+    EXPECT_EQ(doc->banks().header("Test_Bank").samples.size(), 3u);
+    EXPECT_FALSE(doc->banks().isChanged("Test_Bank"));
+    doc->undoStack().redo();
+    doc->save(doc->path());
+    EXPECT_FALSE(doc->banks().isChanged("Test_Bank"));
+
+    auto again = FmodDocument::open(doc->path());
+    EXPECT_EQ(again->banks().header("Test_Bank").samples.size(), 4u);
+    EXPECT_EQ(*again->banks().sample("Test_Bank", 1).audio, a.sound.audio);
+    EXPECT_EQ(*again->banks().sample("Test_Bank", 0).audio, *flat);
+    // Both files have the checksum of the four files' names.
+    const auto sum = fsb_bank_checksum(std::vector<std::string>{"sounds/Flat.wav", "sounds/Loud.wav", "sounds/Quiet.wav", "sounds/Tone.wav"});
+    EXPECT_EQ(again->fev().banks[0].fsb_checksum[0], sum[0]);
+    EXPECT_EQ(again->fev().banks[0].fsb_checksum[1], sum[1]);
+    EXPECT_EQ(again->banks().header("Test_Bank").bank_checksums[0], sum[0]);
+    // Undone after saving and saved again: the same sounds as before in both.
+    doc->undoStack().undo();
+    EXPECT_TRUE(doc->banks().isChanged("Test_Bank"));
+    EXPECT_EQ(doc->banks().removed("Test_Bank").size(), 1u);
+    doc->save(doc->path());
+    EXPECT_EQ(readFile(doc->path()), original);
+    EXPECT_EQ(FmodDocument::open(doc->path())->banks().header("Test_Bank").samples.size(), 3u);
+
+    // Used ones stay.
+    EXPECT_TRUE(fails([&] { deleteSample(*doc, "Test_Bank", 1); }).contains("/a/Both"));
+    doc->undoStack().redo();
+    deleteDefinitions(*doc, {doc->fev().sound_definitions[2].name == "/Loud" ? 2 : 3});
+    step([&] { deleteSample(*doc, "Test_Bank", 1); });
+    EXPECT_EQ(doc->bytes(), original);
+    EXPECT_EQ(doc->banks().header("Test_Bank").samples[1].name, "Quiet");
+}
+
+TEST_F(Create, WavBesideMpegMakesTheBankPcm) {
+    const auto n = noise(3000);
+    const auto a = planAddition(*doc, "Test_Bank", sound("Zoom.wav", wavFile(n)));
+    ASSERT_TRUE(a.wholeBank);
+    const auto tone = doc->banks().allFrames("Test_Bank", 2);
+    step([&] { addSound(*doc, a, "/Zoom"); });
+    EXPECT_EQ(doc->exportSample("Test_Bank", 3).samples, n.samples);
+    EXPECT_EQ(doc->banks().allFrames("Test_Bank", 2).samples, tone.samples);
+    doc->save(doc->path());
+    for (const auto& s : FmodDocument::open(doc->path())->banks().header("Test_Bank").samples) EXPECT_EQ(s.mode & 0x210, 0x10u);
+    doc->undoStack().undo();
+    doc->save(doc->path());
+    for (const auto& s : FmodDocument::open(doc->path())->banks().header("Test_Bank").samples) EXPECT_EQ(s.mode & 0x210, 0x200u);
+}
+
+TEST_F(Create, NewBank) {
+    const auto a = planBank(*doc, "Extra", FevBankLoadMode::LOAD_INTO_MEMORY, TEST_DATA "/tone.mp2");
+    step([&] { addSound(*doc, a, "/Extra"); });
+    ASSERT_EQ(doc->fev().banks.size(), 2u);
+    EXPECT_TRUE(doc->banks().isNew("Extra"));
+    EXPECT_EQ(doc->banks().sound("Extra", 0)->pcm->rate, doc->banks().sound("Test_Bank", 0)->pcm->rate);
+    doc->save(doc->path());
+    EXPECT_FALSE(doc->banks().isNew("Extra"));
+    EXPECT_TRUE(files().contains("Extra.fsb"));
+    auto again = FmodDocument::open(doc->path());
+    EXPECT_EQ(*again->banks().sample("extra", 0).audio, a.sound.audio);
+    EXPECT_EQ(again->fev().banks[1].fsb_checksum[0], again->banks().header("Extra").bank_checksums[0]);
+    fails([&] { planBank(*again, "Extra", FevBankLoadMode::LOAD_INTO_MEMORY, TEST_DATA "/tone.mp2"); });
+    fails([&] { deleteBank(*doc, "Extra"); });
+    deleteDefinitions(*doc, {definitionsIn(*doc, "/Extra")});
+    fails([&] { deleteSample(*doc, "Extra", 0); });
+    step([&] { deleteBank(*doc, "Extra"); });
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, BanksOfOtherProjectsStay) {
+    put(dir.filePath("Other.fev"), original);
+    EXPECT_TRUE(fails([&] { planAddition(*doc, "Test_Bank", TEST_DATA "/tone.mp2", "Loud.wav"); }).contains("Other.fev"));
+}
+
+TEST_F(Create, DuplicateDocumentKeepsNewSounds) {
+    addSound(*doc, planBank(*doc, "Extra", FevBankLoadMode::LOAD_INTO_MEMORY, TEST_DATA "/tone.mp2"), "/Extra");
+    auto copy = doc->duplicate();
+    QTemporaryDir other;
+    copy->save(other.filePath("Copy.fev"));
+    EXPECT_EQ(QDir(other.path()).entryList(QDir::Files, QDir::Name), (QStringList{"Copy.fev", "Extra.fsb"}));
+}
+
+TEST(SoundEncoder, EncodesWithFfmpeg) {
+    const QString ffmpeg = findFfmpeg();
+    if (ffmpeg.isEmpty()) GTEST_SKIP() << "ffmpeg is not installed";
+    QTemporaryDir dir;
+    put(dir.filePath("n.wav"), wavFile(noise(44100, 2, 44100)));
+    const MpegSettings s{128, 32000, 1};
+    const auto sound = fsb_sound_from_mpeg(bytesOf(encodeMpeg(ffmpeg, dir.filePath("n.wav"), s)));
+    EXPECT_EQ(sound.mpeg_layer, 2);
+    EXPECT_EQ(sound.rate, 32000u);
+    EXPECT_EQ(sound.channels, 1);
+    EXPECT_EQ(usualEncoding(std::vector<FsbSampleHeader>{fsb_new_sample("n.wav", sound)}), s);
+    put(dir.filePath("bad.wav"), "nothing");
+    EXPECT_THROW(encodeMpeg(ffmpeg, dir.filePath("bad.wav"), s), std::runtime_error);
+}

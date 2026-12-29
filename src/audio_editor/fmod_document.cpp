@@ -2,6 +2,7 @@
 
 #include "safe_files.h"
 
+#include "fmod/fev/fev_edit.h"
 #include "fmod/fev/fev_reader.h"
 #include "fmod/fev/fev_sample_use.h"
 #include "fmod/fev/fev_writer.h"
@@ -64,23 +65,39 @@ private:
 
 FmodDocument::FmodDocument(const QString& path, FevFile fev, FsbBanks banks, const QByteArray& saved)
     : Document(path, QFileInfo(path).completeBaseName() + " copy"), fev_(std::move(fev)), banks_(std::move(banks)), saved_(saved) {
+    listObjects();
+    readMusic();
+}
+
+void FmodDocument::listObjects() {
+    events_.clear();
+    eventPaths_.clear();
+    groups_.clear();
+    groupPaths_.clear();
+    categories_.clear();
+    categoryPaths_.clear();
     auto groups = [this](auto& self, std::vector<FevEventGroup>& list, const QString& path) -> void {
         for (auto& g : list) {
-            const QString here = path + QString::fromStdString(g.name) + "/";
-            self(self, g.subgroups, here);
+            const QString here = path + QString::fromStdString(g.name);
+            groups_.push_back(&g);
+            groupPaths_.push_back(here);
+            self(self, g.subgroups, here + "/");
             for (auto& e : g.events) {
                 events_.push_back(&e);
-                eventPaths_.push_back(here + QString::fromStdString(e.name));
+                eventPaths_.push_back(here + "/" + QString::fromStdString(e.name));
             }
         }
     };
     groups(groups, fev_.event_groups, {});
-    auto categories = [this](auto& self, FevEventCategory& c) -> void {
+    auto categories = [this](auto& self, FevEventCategory& c, const QString& path) -> void {
         categories_.push_back(&c);
-        for (auto& s : c.subcategories) self(self, s);
+        categoryPaths_.push_back(path);
+        for (auto& s : c.subcategories) {
+            const QString name = QString::fromStdString(s.name);
+            self(self, s, &c == &fev_.root_category ? name : path + "/" + name);
+        }
     };
-    categories(categories, fev_.root_category);
-    readMusic();
+    categories(categories, fev_.root_category, QString::fromStdString(fev_.root_category.name));
 }
 
 void FmodDocument::readMusic() {
@@ -131,6 +148,72 @@ void FmodDocument::put(const Pieces& p) {
     emit contentsChanged();
 }
 
+// The whole project, small enough to keep many of them.
+struct FmodDocument::State {
+    QByteArray project;  // qCompress()ed
+    std::map<std::string, FsbBanks::Order> orders;
+    Samples samples;  // by their places before the edit
+    FmodPlace focus;
+};
+
+class StructureEdit : public QUndoCommand {
+public:
+    StructureEdit(FmodDocument* doc, const QString& what, FmodDocument::State before, FmodDocument::State after)
+        : QUndoCommand(what), doc_(doc), before_(std::move(before)), after_(std::move(after)) {}
+    void undo() override {
+        doc_->banks_.setOrders(before_.orders);
+        doc_->put(before_);
+    }
+    void redo() override {
+        doc_->banks_.setOrders(before_.orders);
+        doc_->put(after_);
+    }
+
+private:
+    FmodDocument* doc_;
+    FmodDocument::State before_, after_;
+};
+
+void FmodDocument::put(const State& s) {
+    for (const auto& [bank, index, sample] : s.samples) banks_.setSample(bank, index, sample);
+    banks_.setOrders(s.orders);
+    fev_ = fev_parse(view(qUncompress(s.project)));
+    listObjects();
+    readMusic();
+    focus_ = s.focus;
+    ++structure_;
+    emit contentsChanged();
+}
+
+void FmodDocument::edit(const QString& what, const FmodPlace& before, const Change& change, const Samples& samples) {
+    State old, now;
+    for (const auto& [bank, index, sample] : samples) old.samples.emplace_back(bank, index, banks_.keep(bank, index));
+    now.samples = samples;
+    old.focus = before;
+    old.orders = banks_.orders();
+    FevFile fev = fev_;
+    try {
+        for (const auto& [bank, index, sample] : samples) banks_.setSample(bank, index, sample);
+        now.focus = change(fev);
+        fev_finish_edit(fev, fev_);
+        // What cannot be written, or read again, is no edit.
+        const auto written = fev_write(fev);
+        if (fev_write(fev_parse(written)) != written) throw failure("The project would not be the same after saving it.");
+        now.project = qCompress(written.data(), qsizetype(written.size()), 1);
+    } catch (...) {
+        banks_.setOrders(old.orders);
+        for (const auto& [bank, index, sample] : old.samples) banks_.setSample(bank, index, sample);
+        throw;
+    }
+    old.project = qCompress(bytes(), 1);
+    now.orders = banks_.orders();
+    // Banks that were read only now had their file's samples.
+    for (const auto& [bank, order] : now.orders)
+        if (!old.orders.count(bank)) old.orders[bank] = banks_.orderInFile(bank);
+    if (old.project == now.project && old.orders == now.orders && samples.empty()) return;
+    undoStack().push(new StructureEdit(this, what, std::move(old), std::move(now)));
+}
+
 // The objects are only read through it, except by set() in copies of its own.
 FmodObject FmodDocument::object(const FmodPlace& p) const {
     FmodObject o;
@@ -138,7 +221,7 @@ FmodObject FmodDocument::object(const FmodPlace& p) const {
     o.sound = p.sound;
     const size_t i = size_t(p.index);
     switch (p.kind) {
-    case FmodPlace::Nothing: break;
+    case FmodPlace::Nothing: case FmodPlace::Group: case FmodPlace::Bank: break;
     case FmodPlace::Event: o.event = events_.at(i); break;
     case FmodPlace::Category: o.category = categories_.at(i); break;
     case FmodPlace::Definition: {
@@ -203,6 +286,8 @@ QString FmodDocument::set(const QList<FmodPlace>& places, const Setting& s, doub
             FevEvent e = *old.event;
             copy.event = &e;
             if (!change(old, copy)) continue;
+            // Where sounds lie decides how they fade into each other, and whether it is a simple event.
+            if (s.kind == "sound" && (s.field == "start" || s.field == "length")) fev_tidy_event(e);
             before.events.emplace(p.index, *old.event);
             after.events.emplace(p.index, std::move(e));
         } else if (old.category) {
@@ -282,11 +367,36 @@ QStringList FmodDocument::users(const std::string& bank, uint32_t index) {
     return out;
 }
 
-SoundSwap FmodDocument::planSwap(const std::string& bank, uint32_t index, const QString& file) {
+FsbSound soundFor(const QString& file, const QString& shownName, const std::function<bool(const FsbSound&)>& plays, QStringList& notes) {
+    const QByteArray data = readFile(file);
+    const bool container = data.startsWith("RIFF") || data.startsWith("OggS");
+    if (!container) {
+        try {
+            FsbSound s = fsb_sound_from_mpeg(view(data));
+            if (plays(s)) {
+                notes << "The MPEG audio is kept as it is. Encoders put some milliseconds of silence before the sound: a loop can have a gap.";
+                return s;
+            }
+            notes << "The bank holds 16-bit PCM, and FMOD cannot play both in one bank. The MPEG audio is decoded.";
+        } catch (const FsbError& e) {
+            notes << QString("Its MPEG audio is decoded, because %1.").arg(e.what());
+        }
+    }
+    const Pcm16 pcm = decodeSound16(data, shownName);
+    FsbSound s = fsb_sound_from_pcm16(pcm.samples, pcm.channels, pcm.rate);
+    if (pcm.hasLoop) {
+        s.loop_start = pcm.loopStart;
+        s.loop_end = pcm.loopEnd;
+        notes << QString("The loop marked in the file is used: frames %1 to %2.").arg(pcm.loopStart).arg(pcm.loopEnd);
+    }
+    return s;
+}
+
+SoundSwap FmodDocument::planSwap(const std::string& bank, uint32_t index, const QString& file, const QString& shownName) {
     SoundSwap p;
     p.bank = bank;
     p.index = index;
-    p.file = QFileInfo(file).fileName();
+    p.file = shownName.isEmpty() ? QFileInfo(file).fileName() : shownName;
     const FsbSampleHeader old = banks_.sample(bank, index).header;
     p.name = QString::fromStdString(old.name);
     const auto samples = banks_.header(bank).samples;
@@ -295,32 +405,8 @@ SoundSwap FmodDocument::planSwap(const std::string& bank, uint32_t index, const 
         all[index] = fsb_header_for(old, s);
         return fsb_mix_plays(all);
     };
-
-    const QByteArray data = readFile(file);
-    const bool container = data.startsWith("RIFF") || data.startsWith("OggS");
-    if (!container) {
-        try {
-            p.sound = fsb_sound_from_mpeg(view(data));
-            if (!plays(p.sound)) {
-                p.sound = {};
-                p.notes << "The bank holds 16-bit PCM, and FMOD cannot play both in one bank. The MPEG audio is decoded.";
-            }
-        } catch (const FsbError& e) {
-            p.notes << QString("Its MPEG audio is decoded, because %1.").arg(e.what());
-        }
-    }
-    if (p.sound.audio.empty()) {
-        const Pcm16 pcm = decodeSound16(data, p.file);
-        p.sound = fsb_sound_from_pcm16(pcm.samples, pcm.channels, pcm.rate);
-        if (pcm.hasLoop) {
-            p.sound.loop_start = pcm.loopStart;
-            p.sound.loop_end = pcm.loopEnd;
-            p.notes << QString("The loop marked in the file is used: frames %1 to %2.").arg(pcm.loopStart).arg(pcm.loopEnd);
-        }
-        p.wholeBank = !plays(p.sound);
-    } else {
-        p.notes << "The MPEG audio is kept as it is. Encoders put some milliseconds of silence before the sound: a loop can have a gap.";
-    }
+    p.sound = soundFor(file, p.file, plays, p.notes);
+    p.wholeBank = !plays(p.sound);
 
     const FsbSampleHeader now = fsb_header_for(old, p.sound);
     if (now.num_channels != old.num_channels) p.differences << "Channels: " + channels(old.num_channels) + " before, " + channels(now.num_channels) + " now";
@@ -338,25 +424,32 @@ SoundSwap FmodDocument::planSwap(const std::string& bank, uint32_t index, const 
     return p;
 }
 
+FmodDocument::Samples FmodDocument::asPcm(const std::string& bank, std::optional<uint32_t> but) {
+    Samples out;
+    const auto samples = banks_.header(bank).samples;
+    for (uint32_t i = 0; i < samples.size(); ++i) {
+        if (i == but || !(samples[i].mode & 0x200)) continue;
+        const Pcm16 pcm = banks_.allFrames(bank, i);
+        FsbSound s = fsb_sound_from_pcm16(pcm.samples, pcm.channels, pcm.rate);
+        s.loop_start = samples[i].loop_start;
+        s.loop_end = samples[i].loop_end;
+        const BankSample old = banks_.sample(bank, i);
+        out.emplace_back(bank, i, BankSample{fsb_header_for(old.header, s), std::make_shared<const std::vector<uint8_t>>(s.audio), true, old.source});
+    }
+    return out;
+}
+
 void FmodDocument::swap(const SoundSwap& p) {
     Pieces before, after;
-    auto replace = [&](uint32_t i, const FsbSound& s, bool reencoded) {
-        const BankSample old = banks_.keep(p.bank, i);
-        before.samples.emplace_back(p.bank, i, old);
-        after.samples.emplace_back(p.bank, i, BankSample{fsb_header_for(old.header, s), std::make_shared<const std::vector<uint8_t>>(s.audio), reencoded});
-    };
-    if (p.wholeBank) {
-        const auto samples = banks_.header(p.bank).samples;
-        for (uint32_t i = 0; i < samples.size(); ++i) {
-            if (i == p.index || !(samples[i].mode & 0x200)) continue;
-            const Pcm16 pcm = banks_.allFrames(p.bank, i);
-            FsbSound s = fsb_sound_from_pcm16(pcm.samples, pcm.channels, pcm.rate);
-            s.loop_start = samples[i].loop_start;
-            s.loop_end = samples[i].loop_end;
-            replace(i, s, true);
+    if (p.wholeBank)
+        for (auto& [bank, i, sample] : asPcm(p.bank, p.index)) {
+            before.samples.emplace_back(bank, i, banks_.keep(bank, i));
+            after.samples.emplace_back(bank, i, std::move(sample));
         }
-    }
-    replace(p.index, p.sound, false);
+    const BankSample old = banks_.keep(p.bank, p.index);
+    before.samples.emplace_back(p.bank, p.index, old);
+    after.samples.emplace_back(p.bank, p.index,
+                               BankSample{fsb_header_for(old.header, p.sound), std::make_shared<const std::vector<uint8_t>>(p.sound.audio), false, old.source});
 
     // The lengths that the project notes.
     FevFile next = fev_;
@@ -405,8 +498,10 @@ Pcm16 FmodDocument::exportSample(const std::string& bank, uint32_t index) {
 
 std::vector<FmodChange> FmodDocument::changes() const {
     if (!projectChanged()) return {};
-    return fmod_diff(fmod_tree(fev_parse(view(saved_))), fmod_tree(fev_));
+    return fmod_diff(fmod_tree(savedProject()), fmod_tree(fev_));
 }
+
+FevFile FmodDocument::savedProject() const { return fev_parse(view(saved_)); }
 
 std::vector<FmodDocument::SampleChange> FmodDocument::sampleChanges() const {
     std::vector<SampleChange> out;
@@ -437,14 +532,14 @@ QList<SavedFile> FmodDocument::filesToSave(const QString& to, bool allBanks) con
     QSet<QString> seen;
     for (const auto& b : fev_.banks) {
         const QString from = banks_.file(b.name), name = QString::fromStdString(b.name).toLower();
-        if (from.isEmpty() || seen.contains(name)) continue;
+        if ((from.isEmpty() && !banks_.isNew(b.name)) || seen.contains(name)) continue;
         seen.insert(name);
         // A bank already in the folder can be written in another case.
-        QString file = QFileInfo(from).fileName();
+        QString file = from.isEmpty() ? QString::fromStdString(b.name) + ".fsb" : QFileInfo(from).fileName();
         for (const QString& t : there)
             if (QFileInfo(t).completeBaseName().toLower() == name) file = t;
         const QString at = folder.absoluteFilePath(file);
-        if (!banks_.changed(b.name).empty() || (allBanks && at != from)) add(from, at, b.name);
+        if (banks_.isChanged(b.name) || (allBanks && at != from)) add(from, at, b.name);
     }
     return files;
 }
@@ -465,7 +560,10 @@ void FmodDocument::saveProject(const QString& to, bool allBanks) {
                        fmod_diff(fmod_tree(again), fmod_tree(fev_)).empty();
             });
         } else {
-            writer.add(f.to, f.backup, banks_.bytes(f.bank), [&](const QString& written) { return banks_.holds(f.bank, written); });
+            std::array<uint32_t, 2> checksum{};
+            for (const auto& b : fev_.banks)
+                if (b.name == f.bank) checksum = {b.fsb_checksum[0], b.fsb_checksum[1]};
+            writer.add(f.to, f.backup, banks_.bytes(f.bank, checksum), [&](const QString& written) { return banks_.holds(f.bank, written); });
         }
     }
     writer.commit();

@@ -84,8 +84,8 @@ Property describe(const FmodNode& node, int part, int sound) {
             raw.children.append({name, value, {}});
             continue;
         }
-        // Designer has no such settings for a sound on a layer.
-        if (kind == "sound" && (name == "volume randomization" || name == "pitch")) {
+        // They follow from where the sounds lie.
+        if (kind == "sound" && name.startsWith("fade ") && name.endsWith(" length")) {
             raw.children.append({name, value, {}});
             continue;
         }

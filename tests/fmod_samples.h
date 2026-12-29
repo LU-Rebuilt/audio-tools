@@ -1,6 +1,7 @@
 #pragma once
 // A small FMOD project made by the tests: two banks' worth of settings in one, no game data.
 
+#include "fmod/fev/fev_edit.h"
 #include "fmod/fev/fev_types.h"
 #include "fmod/fev/fev_writer.h"
 #include "fmod/fsb/fsb_reader.h"
@@ -110,6 +111,7 @@ inline FevSoundInstance instance(uint16_t definition, FevSoundLoopMode loop, flo
     i.start_position = from;
     i.length = length;
     i.loop_mode = loop;
+    i.fade_in_type = i.fade_out_type = 2;
     return i;
 }
 
@@ -165,6 +167,9 @@ inline FevFile project() {
     FevBank b;
     b.name = "Test_Bank";
     b.max_streams = 32;
+    const auto sum = fsb_bank_checksum(std::vector<std::string>{"sounds/Flat.wav", "sounds/Quiet.wav", "sounds/Tone.wav"});
+    b.fsb_checksum[0] = sum[0];
+    b.fsb_checksum[1] = sum[1];
     f.banks.push_back(b);
     f.root_category.name = "master";
     FevEventCategory c;
@@ -207,6 +212,7 @@ inline FevFile project() {
     hum.layers.push_back(l);
     hum.parameters[0].envelope_count = 2;
     g.events.push_back(hum);
+    for (auto& e : g.events) fev_tidy_event(e);
     FevEventGroup root;
     root.name = "Root";
     root.subgroups.push_back(g);
