@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSlider>
 #include <QStackedWidget>
@@ -108,9 +109,9 @@ void MainWindow::buildMenus() {
         if (!p.isEmpty()) openFolder(p);
     });
     file->addSeparator();
-    needEdit_ << file->addAction("&Duplicate", QKeySequence("Ctrl+D"), this, &MainWindow::duplicate);
-    needEdit_ << file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
-    needEdit_ << file->addAction("Save &as…", QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
+    needDocument_ << file->addAction("&Duplicate", QKeySequence("Ctrl+D"), this, &MainWindow::duplicate);
+    needDocument_ << file->addAction("&Save", QKeySequence::Save, this, &MainWindow::save);
+    needDocument_ << file->addAction("Save &as…", QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
     needDocument_ << file->addAction("&Close", QKeySequence::Close, this, [this] { closeTab(tabs_->currentIndex()); });
     file->addSeparator();
     file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
@@ -149,8 +150,8 @@ void MainWindow::buildMenus() {
     menuBar()->addMenu("&View")->addAction(dock_->toggleViewAction());
     menuBar()->addMenu("&Help")->addAction("&About", this, [this] {
         QMessageBox::about(this, "About LU Audio Editor",
-                           "<b>LU Audio Editor " + QApplication::applicationVersion() + "</b><p>Opens, plays and edits the sound "
-                           "sequences (.seq) that LEGO Universe used before FMOD, and shows and plays its FMOD projects (.fev).</p><p>Copyright © 2026 the LU-Rebuilt "
+                           "<b>LU Audio Editor " + QApplication::applicationVersion() + "</b><p>Opens, plays and edits LEGO Universe's "
+                           "FMOD projects (.fev) with their sound banks (.fsb), and the sound sequences (.seq) used before FMOD.</p><p>Copyright © 2026 the LU-Rebuilt "
                            "contributors. Free software under the GNU Affero General Public License, version 3.</p>"
                            "<p><a href=\"https://github.com/LU-Rebuilt/audio-tools\">github.com/LU-Rebuilt/audio-tools</a></p>");
     });
@@ -227,7 +228,7 @@ void MainWindow::newSequence() {
 
 void MainWindow::duplicate() {
     finishTyping();
-    if (view() && view()->document().canEdit()) add(view()->document().duplicate(), true);
+    if (view()) add(view()->document().duplicate(), true);
 }
 
 void MainWindow::add(std::unique_ptr<Document> document, bool newTab) {
@@ -237,6 +238,8 @@ void MainWindow::add(std::unique_ptr<Document> document, bool newTab) {
     Document* d = document.get();
     auto* v = DocumentView::create(std::move(document), services_);
     connect(d, &Document::changed, this, &MainWindow::updateTitles);
+    // Later: it can come from a field that is just being left.
+    connect(v, &DocumentView::failed, this, [this](const QString& text) { showError(text); }, Qt::QueuedConnection);
     const int at = reuse ? tabs_->currentIndex() : tabs_->count();
     if (reuse) {
         old->stop();
@@ -273,7 +276,6 @@ void MainWindow::updateTitles() {
     }
     auto* v = view();
     for (QAction* a : needDocument_) a->setEnabled(v != nullptr);
-    for (QAction* a : needEdit_) a->setEnabled(v && v->document().canEdit());
     auto* stack = v ? &v->document().undoStack() : nullptr;
     undo_->setEnabled(stack && stack->canUndo());
     redo_->setEnabled(stack && stack->canRedo());
@@ -303,15 +305,19 @@ void MainWindow::setSoundFolder(const QString& folder, bool byHand) {
     for (int i = 0; i < tabs_->count(); ++i) viewAt(i)->soundsChanged();
 }
 
-bool MainWindow::writeTo(Document& document, const QString& path) {
+bool MainWindow::writeTo(DocumentView& v, const QString& path) {
+    if (!v.confirmSave(path)) return false;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const auto cursor = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
     try {
-        document.save(path);
+        v.save(path);
     } catch (const std::exception& e) {
+        QApplication::changeOverrideCursor(Qt::ArrowCursor);
         showError(QString::fromUtf8(e.what()));
         return false;
     }
     if (QFileInfo(path).absolutePath() == list_->folder()) list_->refresh();
-    if (view() && &view()->document() == &document) {
+    if (view() == &v) {
         list_->select(path);
         updateSounds();
     }
@@ -320,21 +326,21 @@ bool MainWindow::writeTo(Document& document, const QString& path) {
 
 bool MainWindow::save() {
     finishTyping();
-    if (!view() || !view()->document().canEdit()) return false;
+    if (!view()) return false;
     auto& d = view()->document();
-    return d.path().isEmpty() ? saveAs() : writeTo(d, d.path());
+    return d.path().isEmpty() ? saveAs() : writeTo(*view(), d.path());
 }
 
 bool MainWindow::saveAs() {
     finishTyping();
-    if (!view() || !view()->document().canEdit()) return false;
+    if (!view()) return false;
     const QString path = askPath(view()->document());
     if (path.isEmpty()) return false;
     if (const int i = tabOf(path); i >= 0 && i != tabs_->currentIndex()) {
         showError(QFileInfo(path).fileName() + " is open in another tab. Close it first, or choose another name.");
         return false;
     }
-    return writeTo(view()->document(), QFileInfo(path).absoluteFilePath());
+    return writeTo(*view(), QFileInfo(path).absoluteFilePath());
 }
 
 bool MainWindow::mayClose(DocumentView* v) {

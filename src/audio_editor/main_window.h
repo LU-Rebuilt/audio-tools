@@ -50,7 +50,7 @@ protected:
 private:
     void buildMenus();
     void add(std::unique_ptr<Document> document, bool newTab);
-    bool writeTo(Document& document, const QString& path);
+    bool writeTo(DocumentView& v, const QString& path);
     bool mayClose(DocumentView* v);
     int tabOf(const QString& path) const;
     void tabChanged();
@@ -67,7 +67,7 @@ private:
     QDockWidget* dock_ = nullptr;
     QWidget* shown_ = nullptr;
     bool soundsByHand_ = false;
-    QList<QAction*> needDocument_, needEdit_;
+    QList<QAction*> needDocument_;
     QAction* undo_ = nullptr;
     QAction* redo_ = nullptr;
     QAction* autoSounds_ = nullptr;

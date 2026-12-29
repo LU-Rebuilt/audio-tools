@@ -4,6 +4,7 @@
 #include "fmod/fev/fev_types.h"
 #include "fmod/fev/fev_writer.h"
 #include "fmod/fsb/fsb_reader.h"
+#include "fmod/fsb/fsb_swap.h"
 #include "fmod/fsb/fsb_writer.h"
 
 #include <QByteArray>
@@ -61,6 +62,31 @@ inline QByteArray bank(const QByteArray& mpeg, bool encrypted = true) {
     fsb.sample_header_size = fsb.num_samples * 80 + uint32_t(fsb_header_padding(fsb.num_samples * 80));
     fsb.sample_header_padding.resize(fsb_header_padding(fsb.num_samples * 80));
     fsb.data_offset = 48 + fsb.sample_header_size;
+    auto bytes = fsb_write_samples(fsb, audio);
+    if (encrypted) bytes = fsb_encrypt(bytes);
+    return {reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size())};
+}
+
+// A bank of these sounds.
+inline QByteArray bankOf(const std::vector<std::pair<std::string, FsbSound>>& sounds, bool encrypted = true) {
+    FsbFile fsb;
+    fsb.magic = FSB4_MAGIC;
+    fsb.version = 0x00040000;
+    fsb.mode = 0x40;
+    std::vector<std::vector<uint8_t>> audio;
+    for (const auto& [name, sound] : sounds) {
+        FsbSampleHeader s;
+        s.name = name;
+        s.max_distance = 10000;
+        fsb.samples.push_back(fsb_header_for(s, sound));
+        fsb.data_size += (fsb.samples.back().compressed_size + 31) & ~31u;
+        audio.push_back(sound.audio);
+    }
+    fsb.num_samples = uint32_t(fsb.samples.size());
+    fsb.sample_header_padding.resize(fsb_header_padding(fsb.num_samples * 80));
+    fsb.sample_header_size = fsb.num_samples * 80 + uint32_t(fsb.sample_header_padding.size());
+    fsb.data_offset = 48 + fsb.sample_header_size;
+    fsb.header_reserved = fsb_header_md5(fsb);
     auto bytes = fsb_write_samples(fsb, audio);
     if (encrypted) bytes = fsb_encrypt(bytes);
     return {reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size())};

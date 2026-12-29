@@ -26,6 +26,13 @@ public:
     virtual void stop() = 0;
     virtual void soundsChanged() = 0;  // the library has another folder
 
+    // Shows what is about to be saved, where that needs a look. False: do not save.
+    virtual bool confirmSave(const QString& /*path*/) { return true; }
+    virtual void save(const QString& path) { document_->save(path); }
+
+signals:
+    void failed(const QString& text);  // to show
+
 protected:
     DocumentView(std::unique_ptr<Document> document, Services& services)
         : services_(services), document_(std::move(document)) {}

@@ -1,0 +1,169 @@
+#include "fmod_dialogs.h"
+
+#include "fmod_properties.h"
+
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileInfo>
+#include <QHeaderView>
+#include <QLabel>
+#include <QPushButton>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+namespace audio_editor {
+
+namespace {
+
+QLabel* line(const QString& text) {
+    auto* l = new QLabel(text);
+    l->setTextFormat(Qt::PlainText);
+    l->setWordWrap(true);
+    return l;
+}
+
+QString megabytes(uint64_t bytes) { return QString::number(double(bytes) / 1e6, 'f', bytes < 10000000 ? 2 : 0) + " MB"; }
+
+QTreeWidgetItem* group(QTreeWidget* tree, const QString& title, bool open = true) {
+    auto* item = new QTreeWidgetItem(tree, {title});
+    item->setFirstColumnSpanned(true);
+    item->setExpanded(open);
+    QFont bold = item->font(0);
+    bold.setBold(true);
+    item->setFont(0, bold);
+    return item;
+}
+
+} // namespace
+
+bool askSwap(QWidget* parent, const SoundSwap& s) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Replace sound");
+    dialog.setObjectName("Replace sound");
+    auto* column = new QVBoxLayout(&dialog);
+    column->addWidget(line(QString("%1 gets the sound of %2. Its name and all other settings stay.").arg(s.name, s.file)));
+    auto* tree = new QTreeWidget;
+    tree->setHeaderHidden(true);
+    tree->setWordWrap(true);
+    auto list = [&](const QString& title, const QStringList& lines, bool open = true) {
+        if (lines.isEmpty()) return;
+        auto* g = group(tree, title, open);
+        for (const QString& l : lines) (new QTreeWidgetItem(g, {l}))->setToolTip(0, l);
+        g->setExpanded(open);
+    };
+    list("Differs from the sound before", s.differences.isEmpty() ? QStringList{"nothing but the sound itself"} : s.differences);
+    list("Notes", s.notes);
+    list(QString("Used by (%1)").arg(s.users.size()), s.users.isEmpty() ? QStringList{"nothing in this project"} : s.users);
+    column->addWidget(tree, 1);
+    if (s.wholeBank)
+        column->addWidget(line(QString("This file becomes 16-bit PCM, and the game's FMOD cannot play PCM and MPEG in one bank. So all sounds of the bank %1 have to "
+                                       "be stored as 16-bit PCM: they sound the same, but the bank grows from %2 to %3. An .mp3 or .mp2 file with a constant "
+                                       "bitrate goes in without that.")
+                                   .arg(QString::fromStdString(s.bank), megabytes(s.bankBefore), megabytes(s.bankAfter))));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* yes = buttons->addButton(s.wholeBank ? "Store the whole bank as PCM" : "Replace", QDialogButtonBox::AcceptRole);
+    if (!s.wholeBank) yes->setDefault(true);
+    else buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    column->addWidget(buttons);
+    dialog.resize(640, 420);
+    return dialog.exec() == QDialog::Accepted;
+}
+
+bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allBanks) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Save " + QFileInfo(to).fileName());
+    dialog.setObjectName("Save project");
+    auto* column = new QVBoxLayout(&dialog);
+    auto* tree = new QTreeWidget;
+    tree->setObjectName("Changes");
+    tree->setHeaderLabels({"What", "Setting", "Before", "After"});
+    tree->setAlternatingRowColors(true);
+
+    auto* files = group(tree, "Files");
+    auto* overwrites = line({});
+    overwrites->setObjectName("Overwrites");
+    auto* save = new QPushButton;
+    auto fillFiles = [&] {
+        qDeleteAll(files->takeChildren());
+        bool over = false, copies = false;
+        for (const auto& f : doc.filesToSave(to, allBanks)) {
+            const bool changed = f.bank.empty() || !doc.banks().changed(f.bank).empty();
+            new QTreeWidgetItem(files, {QFileInfo(f.to).fileName(), f.exists ? "overwritten" : changed ? "new" : "copied",
+                                        f.backup.isEmpty() ? QString() : "kept as " + QFileInfo(f.backup).fileName()});
+            over |= f.exists;
+            copies |= !f.backup.isEmpty();
+        }
+        const bool game = over && inGameFolder(to);
+        QString text;
+        if (game) text = "These files are in a game folder. ";
+        if (copies) text += "The files as they are now are kept beside the new ones.";
+        else if (over) text += "There is a copy from before the first change already; the files as they are now are not kept.";
+        overwrites->setText(text);
+        overwrites->setVisible(!text.isEmpty());
+        save->setText(game ? "Overwrite the game's files" : "Save");
+        save->setDefault(!game);
+        save->setAutoDefault(!game);
+        files->setExpanded(true);
+    };
+
+    QList<ShownChange> main, minor;
+    for (const auto& c : shownChanges(doc.changes())) (c.minor ? minor : main).append(c);
+    auto list = [&](const QString& title, const QList<ShownChange>& changes, bool open) {
+        if (changes.isEmpty()) return;
+        auto* g = group(tree, QString("%1 (%2)").arg(title).arg(changes.size()), open);
+        for (const auto& c : changes) {
+            auto* item = new QTreeWidgetItem(g, {c.object, c.setting, c.before, c.after});
+            for (int i = 0; i < 4; ++i) item->setToolTip(i, item->text(i));
+        }
+        g->setExpanded(open);
+    };
+    list("Settings", main, true);
+    auto sounds = [&](const QString& title, bool reencoded) {
+        QTreeWidgetItem* g = nullptr;
+        int count = 0;
+        for (const auto& s : doc.sampleChanges()) {
+            if (s.reencoded != reencoded) continue;
+            if (!g) g = group(tree, {});
+            g->setText(0, title.arg(++count));
+            auto* item = new QTreeWidgetItem(g, {QString::fromStdString(s.bank) + " / " + QString::fromStdString(s.before.name), "Sound",
+                                                 describeSample(s.before), describeSample(s.after)});
+            for (int i = 0; i < 4; ++i) item->setToolTip(i, item->text(i));
+        }
+        if (g) g->setExpanded(!reencoded);
+    };
+    sounds("Sounds (%1)", false);
+    sounds("Minor: the same sounds, stored as PCM like the new one (%1)", true);
+    list("Minor: the same changes as the file stores them", minor, false);
+    column->addWidget(tree, 1);
+
+    auto* all = new QCheckBox("Copy the banks that did not change into the folder too");
+    all->setObjectName("All banks");
+    bool elsewhere = false;
+    for (const auto& b : doc.fev().banks) {
+        const QString file = doc.banks().file(b.name);
+        elsewhere |= !file.isEmpty() && QFileInfo(file).absolutePath() != QFileInfo(to).absolutePath();
+    }
+    all->setVisible(elsewhere);
+    all->setChecked(allBanks);
+    QObject::connect(all, &QCheckBox::toggled, &dialog, [&](bool on) { allBanks = on; fillFiles(); });
+    column->addWidget(all);
+    column->addWidget(overwrites);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    buttons->addButton(save, QDialogButtonBox::AcceptRole);
+    fillFiles();
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    column->addWidget(buttons);
+    dialog.resize(960, 540);
+    tree->setColumnWidth(0, 340);
+    tree->setColumnWidth(1, 150);
+    tree->setColumnWidth(2, 230);
+    // Return saves, except over a game's files.
+    (inGameFolder(to) ? buttons->button(QDialogButtonBox::Cancel) : save)->setFocus();
+    return dialog.exec() == QDialog::Accepted;
+}
+
+} // namespace audio_editor

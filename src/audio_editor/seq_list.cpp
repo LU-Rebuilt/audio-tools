@@ -80,7 +80,9 @@ bool SeqList::hasSequences(const QString& folder) { return !QDir(folder).entryLi
 QStringList SeqList::projectsBelow(const QString& folder) {
     QStringList found;
     QDirIterator it(folder, {"*.fev"}, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) found << it.next();
+    // Not the copies that saving makes.
+    while (it.hasNext())
+        if (const QString f = it.next(); !f.contains(".before-edits.", Qt::CaseInsensitive)) found << f;
     return found;
 }
 

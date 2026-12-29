@@ -5,60 +5,13 @@
 #include <QHash>
 #include <QSet>
 
-#include <cmath>
+#include <algorithm>
 
 namespace audio_editor {
 
 using lu::assets::FmodNode;
 
 namespace {
-
-QString number(double v) { return QString::number(v, 'g', 6); }
-QString decibels(double gain) { return gain > 0 ? number(20 * std::log10(gain)) + " dB" : "silent"; }
-
-enum class As { Text, Gain, Loss, Octaves, Decibels, Ms, Seconds, Degrees, Hertz, Percent };
-
-struct Rule { const char* kind; const char* field; const char* name; As as; };
-const Rule kRules[] = {
-    {"event", "volume", "Volume", As::Gain}, {"event", "volume randomization", "Volume randomization", As::Loss},
-    {"event", "pitch", "Pitch", As::Octaves}, {"event", "pitch randomization", "Pitch randomization", As::Octaves},
-    {"event", "cone outside volume", "Cone outside volume", As::Gain},
-    {"event", "cone inside angle", "Cone inside angle", As::Degrees}, {"event", "cone outside angle", "Cone outside angle", As::Degrees},
-    {"event", "reverb wet level", "Reverb wet level", As::Decibels}, {"event", "reverb dry level", "Reverb dry level", As::Decibels},
-    {"event", "fade in (ms)", "Fade in time", As::Ms}, {"event", "fade out (ms)", "Fade out time", As::Ms},
-    {"event", "speaker LR", "Speaker LB", As::Text}, {"event", "speaker RR", "Speaker RB", As::Text},
-    {"event", "distance filter frequency", "Distance filter centre frequency", As::Hertz},
-    {"category", "volume", "Volume", As::Gain}, {"category", "pitch", "Pitch", As::Octaves},
-    {"sound definition", "volume", "Volume", As::Gain}, {"sound definition", "volume randomization", "Volume randomization", As::Gain},
-    {"sound definition", "volume random min", "Volume random min", As::Gain}, {"sound definition", "volume random max", "Volume random max", As::Gain},
-    {"sound definition", "pitch", "Pitch", As::Octaves}, {"sound definition", "pitch randomization", "Pitch randomization", As::Octaves},
-    {"sound definition", "pitch random min", "Pitch random min", As::Octaves}, {"sound definition", "pitch random max", "Pitch random max", As::Octaves},
-    {"sound definition", "spawn time min", "Spawn time min", As::Ms}, {"sound definition", "spawn time max", "Spawn time max", As::Ms},
-    {"sound definition", "trigger delay min", "Trigger delay min", As::Ms}, {"sound definition", "trigger delay max", "Trigger delay max", As::Ms},
-    {"sound definition", "max spawned sounds", "Maximum spawned sounds", As::Text},
-    {"waveform", "length (ms)", "Length", As::Ms}, {"waveform", "frequency", "Frequency", As::Hertz},
-    {"theme", "timeout", "Timeout", As::Ms}, {"theme", "crossfade (ms)", "Crossfade length", As::Ms},
-    {"segment", "length (seconds)", "Length", As::Seconds}, {"segment", "tempo (BPM)", "Beats per minute", As::Text},
-};
-
-QString convert(const QString& text, As as) {
-    bool ok = false;
-    const double v = text.toDouble(&ok);
-    if (!ok) return text;
-    switch (as) {
-    case As::Text: return text;
-    case As::Gain: return decibels(v);
-    case As::Loss: return decibels(1 - v);
-    case As::Octaves: return number(v * 4) + " octaves";
-    case As::Decibels: return number(v) + " dB";
-    case As::Ms: return text + " ms";
-    case As::Seconds: return text + " s";
-    case As::Degrees: return text + "°";
-    case As::Hertz: return text + " Hz";
-    case As::Percent: return text + " %";
-    }
-    return text;
-}
 
 // "08001800", the bytes as they are in the file, as a number.
 uint32_t littleEndian(const QString& hex) {
@@ -68,13 +21,28 @@ uint32_t littleEndian(const QString& hex) {
     return v;
 }
 
-} // namespace
-
-Property describe(const FmodNode& node) {
-    static const QSet<QString> stored = {
+const QSet<QString>& storedNumbers() {
+    static const QSet<QString> names = {
         "mode flags", "event flags", "flags", "flags 2", "simple event word", "category count", "effect index", "fade in flag",
         "fade out flag", "volume randomization method", "pitch randomization method", "envelopes", "checksum (its list of samples)",
         "max instances", "parent effect", "enabled"};
+    return names;
+}
+
+// The mode of a sound's loop, whose number also has the autopitch bit.
+QString loopMode(const QString& value) {
+    static const char* modes[] = {"loop and cutoff", "oneshot", "loop and play to end"};
+    bool number = false;
+    const uint32_t m = value.toUInt(&number);
+    return number && (m & 0xff) < 3 ? modes[m & 0xff] : value;
+}
+
+Property describe(const FmodNode& node, int part, int sound) {
+    auto entry = [&](const QString& kind, const char* field, const QString& value) {
+        const Setting* s = findSetting(kind, field);
+        return Property{s->name, value, {}, s, part, sound};
+    };
+    auto yesNo = [](bool yes) { return QString(yes ? "yes" : "no"); };
     const QString kind = QString::fromStdString(node.kind);
     Property p{kind.left(1).toUpper() + kind.mid(1) + ": " + QString::fromStdString(node.name), {}, {}};
     Property raw{"As stored in the file", {}, {}};
@@ -82,21 +50,21 @@ Property describe(const FmodNode& node) {
     for (const auto& f : node.fields) {
         const QString name = QString::fromStdString(f.name);
         const QString value = QString::fromStdString(f.value);
-        if (stored.contains(name)) {
+        if (storedNumbers().contains(name)) {
             // Settings that are bits of such a number.
             if (kind == "event" && name == "mode flags") {
                 const uint32_t m = littleEndian(value);
-                p.children.append({"Rolloff", (m & 0x04000000) ? "Custom" : (m & 0x00200000) ? "Linear" : "Logarithmic", {}});
-                p.children.append({"3D position", (m & 0x00040000) ? "Head relative" : "World relative", {}});
-                p.children.append({"Ignore geometry", (m & 0x40000000) ? "yes" : "no", {}});
+                p.children.append(entry(kind, "rolloff", (m & 0x04000000) ? "Custom" : (m & 0x00200000) ? "Linear" : "Logarithmic"));
+                p.children.append(entry(kind, "3D position", (m & 0x00040000) ? "Head relative" : "World relative"));
+                p.children.append(entry(kind, "ignore geometry", yesNo(m & 0x40000000)));
             } else if (kind == "event" && name == "event flags") {
                 const uint32_t m = littleEndian(value);
-                p.children.append({"Pitch randomization units", (m & 0x80000000u) ? "Tones" : (m & 0x40000000u) ? "Semitones" : "Octaves", {}});
+                p.children.append(entry(kind, "pitch randomization units", (m & 0x80000000u) ? "Tones" : (m & 0x40000000u) ? "Semitones" : "Octaves"));
             } else if (kind == "parameter" && name == "flags") {
                 const uint32_t m = littleEndian(value);
                 p.children.append({"Primary", (m & 1) ? "yes" : "no", {}});
-                p.children.append({"Loop mode", (m & 4) ? "Oneshot and stop event" : (m & 8) ? "Oneshot" : "Loop", {}});
-                p.children.append({"Key off on silence", (m & 0x40) ? "yes" : "no", {}});
+                p.children.append(entry(kind, "loop mode", (m & 4) ? "Oneshot and stop event" : (m & 8) ? "Oneshot" : "Loop"));
+                p.children.append(entry(kind, "key off on silence", yesNo(m & 0x40)));
             } else if (kind == "effect" && name == "flags") {
                 const uint32_t m = value.toUInt();
                 if (const QString target = effectTarget(m); !target.isEmpty()) p.name = "Effect: " + target;
@@ -106,12 +74,10 @@ Property describe(const FmodNode& node) {
             continue;
         }
         if (kind == "sound" && name == "loop mode") {
-            static const char* modes[] = {"loop and cutoff", "oneshot", "loop and play to end"};
-            // A bare number has the autopitch bit in it.
             bool bits = false;
             const uint32_t m = value.toUInt(&bits);
-            p.children.append({"Loop mode", bits && (m & 0xff) < 3 ? modes[m & 0xff] : value, {}});
-            p.children.append({"Autopitch parameter", bits && (m & 0x200) ? "the layer's" : "the event's primary", {}});
+            p.children.append(entry(kind, "loop mode", loopMode(value)));
+            p.children.append(entry(kind, "autopitch follows", bits && (m & 0x200) ? "the layer's" : "the event's primary"));
             continue;
         }
         if (kind == "sound" && name == "autopitch parameter") {
@@ -127,17 +93,85 @@ Property describe(const FmodNode& node) {
             p.children.append({"Parameter", "none", {}});
             continue;
         }
-        const Rule* rule = nullptr;
-        for (const auto& r : kRules)
-            if (kind == r.kind && name == r.field) rule = &r;
-        p.children.append({rule ? QString(rule->name) : name.left(1).toUpper() + name.mid(1), rule ? convert(value, rule->as) : value, {}});
+        const Setting* setting = findSetting(kind, name);
+        p.children.append({setting ? setting->name : name.left(1).toUpper() + name.mid(1), shownValue(kind, name, value), {}, setting, part, sound});
     }
     // What belongs to an event or a sound definition; the rest are objects of their own.
     static const QSet<QString> parts = {"parameter", "layer", "sound", "effect", "waveform", "file"};
-    for (const auto& c : node.children)
-        if (parts.contains(QString::fromStdString(c.kind)) || kind == "scene") p.children.append(describe(c));
+    QHash<QString, int> count;
+    for (const auto& c : node.children) {
+        const QString below = QString::fromStdString(c.kind);
+        const int place = count[below]++;
+        if (parts.contains(below) || kind == "scene") p.children.append(below == "sound" ? describe(c, part, place) : describe(c, place, -1));
+    }
     if (!raw.children.isEmpty()) p.children.append(raw);
     return p;
+}
+
+} // namespace
+
+// A waveform stands for itself in the project's tree; the view knows which one it is.
+Property describe(const FmodNode& node) { return describe(node, -1, -1); }
+
+QString shownValue(const QString& kind, const QString& field, const QString& value) {
+    const Setting* s = findSetting(kind, field);
+    if (!s || s->unit == Unit::Text || s->unit == Unit::Choice) return value;
+    bool ok = false;
+    const double v = value.toDouble(&ok);
+    return ok ? s->text(v) : value;
+}
+
+QList<ShownChange> shownChanges(const std::vector<lu::assets::FmodChange>& changes) {
+    static const QStringList kinds = [] {
+        QStringList k;
+        for (const Setting& s : allSettings())
+            if (!k.contains(s.kind)) k << s.kind;
+        // "sound definition x" is no "sound".
+        std::sort(k.begin(), k.end(), [](const QString& a, const QString& b) { return a.size() > b.size(); });
+        return k;
+    }();
+    QList<ShownChange> out;
+    for (const auto& c : changes) {
+        ShownChange s;
+        s.object = QString::fromStdString(c.object);
+        const QString field = QString::fromStdString(c.field), before = QString::fromStdString(c.before), after = QString::fromStdString(c.after);
+        const QString last = s.object.mid(s.object.lastIndexOf(" / ") + (s.object.contains(" / ") ? 3 : 0));
+        QString kind;
+        for (const QString& k : kinds)
+            if (kind.isEmpty() && last.startsWith(k + " ")) kind = k;
+        if (field.isEmpty()) {
+            s.setting = c.type == lu::assets::FmodChange::Type::Added ? "added" : c.type == lu::assets::FmodChange::Type::Removed ? "removed" : "moved";
+            out.append(s);
+            continue;
+        }
+        const Setting* setting = findSetting(kind, field);
+        s.setting = setting ? setting->name : field;
+        s.before = shownValue(kind, field, before);
+        s.after = shownValue(kind, field, after);
+        s.minor = storedNumbers().contains(field) || c.editor_only;
+        if (kind == "sound" && field == "loop mode") {
+            s.before = loopMode(before);
+            s.after = loopMode(after);
+            if (s.before == s.after) continue;  // "autopitch parameter" is in the list too
+        }
+        out.append(s);
+        for (const Setting& b : allSettings()) {
+            if (b.kind != kind || b.bitsOf != field) continue;
+            auto text = [&](const QString& hex) {
+                lu::assets::FevEvent e;
+                e.parameters.emplace_back();
+                auto& raw = field == "mode flags" ? e.threed_flags.raw : field == "event flags" ? e.event_flags.raw : e.parameters[0].flags.raw;
+                const uint32_t v = littleEndian(hex);
+                for (int i = 0; i < 4; ++i) raw[i] = uint8_t(v >> (8 * i));
+                FmodObject o;
+                o.event = &e;
+                o.part = 0;
+                return b.text(b.get(o));
+            };
+            if (const QString x = text(before), y = text(after); x != y) out.append({s.object, b.name, x, y, false});
+        }
+    }
+    return out;
 }
 
 } // namespace audio_editor

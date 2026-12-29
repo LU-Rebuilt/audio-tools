@@ -85,7 +85,6 @@ protected:
 
 TEST_F(Fmod, OpensAndWritesTheSameBytes) {
     auto d = Document::open(dir.filePath("Test.fev"));
-    EXPECT_FALSE(d->canEdit());
     EXPECT_FALSE(d->modified());
     EXPECT_EQ(d->bytes(), readFile(dir.filePath("Test.fev")));
     EXPECT_EQ(d->duplicate()->bytes(), d->bytes());
@@ -484,14 +483,6 @@ TEST_F(FmodWindow, ShowsTheProject) {
     EXPECT_EQ(setting("Frequency"), "8000 Hz");
     tree()->setCurrentItem(item("Events", "Bang"));
     EXPECT_FALSE(setting("Volume").isEmpty());
-    // Nothing can be changed or saved yet.
-    EXPECT_FALSE(w->view()->document().canEdit());
-    int disabled = 0;
-    for (auto* a : w->findChildren<QAction*>()) {
-        const QString t = a->text().remove('&');
-        if (t.startsWith("Save") || t.startsWith("Duplicate")) { EXPECT_FALSE(a->isEnabled()) << t.toStdString(); ++disabled; }
-    }
-    EXPECT_GE(disabled, 3);
 }
 
 TEST_F(FmodWindow, Searches) {

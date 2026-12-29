@@ -26,9 +26,6 @@ public:
     bool modified() const { return !undo_.isClean(); }
     QUndoStack& undoStack() { return undo_; }
 
-    // False: the program only shows this kind of file so far.
-    virtual bool canEdit() const { return true; }
-
     // The file as it would be saved; an unedited one is byte for byte what was read.
     virtual QByteArray bytes() const = 0;
     virtual QString saveFilter() const = 0;
@@ -36,8 +33,8 @@ public:
     // An unsaved document with the same contents.
     virtual std::unique_ptr<Document> duplicate() const = 0;
 
-    // Writes the whole file or leaves the old one alone. Throws std::runtime_error.
-    void save(const QString& to);
+    // Writes everything or leaves the old files alone. Throws std::runtime_error.
+    virtual void save(const QString& to);
 
 signals:
     void changed();  // contents, name or modified mark
