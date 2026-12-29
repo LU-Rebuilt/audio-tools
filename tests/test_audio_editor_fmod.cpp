@@ -285,6 +285,158 @@ TEST_F(Fmod, LowpassTakesTheHighTonesAway) {
     EXPECT_GT(loud(0.8), loud(0.5));
 }
 
+// An event with one sound and effects of these values, as the editor shows them.
+struct Wanted { const char* effect; std::vector<std::pair<int, double>> values; };
+static FevEvent with(uint16_t definition, const std::vector<Wanted>& effects, FevSoundLoopMode mode = FevSoundLoopMode::LOOP_AND_CUTOFF) {
+    FevEvent e = event("Changed");
+    e.category.clear();
+    e.event_flags = {};
+    e.parameters.push_back(parameter("p", 1, 9));
+    e.layers.push_back(layer(0));
+    e.layers[0].sound_instances.push_back(instance(definition, mode));
+    for (const auto& w : effects) {
+        const auto& types = fev_effect_types();
+        const auto& type = *std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.name == std::string(w.effect); });
+        auto made = fev_new_effect(type, 0);
+        for (const auto& [i, x] : w.values) {
+            auto& v = made[size_t(i)];
+            v.points = {{0, float(type.curves[size_t(i)].stored(x, v.enabled)), FevCurveShape::LINEAR}};
+        }
+        fev_insert_effect(e, 0, e.layers[0].effect_envelopes.size(), made);
+    }
+    return e;
+}
+
+TEST_F(Fmod, EffectsWorkOnTheLayerOneAfterTheOther) {
+    const auto heard = [&](const std::vector<Wanted>& effects, size_t at = 3000) {
+        auto p = playback(with(0, effects));
+        EXPECT_TRUE(plan->notPlayed.isEmpty()) << plan->notPlayed.join("; ").toStdString();
+        return take(*p, at + 1)[at];
+    };
+    // The flat sample is 0.5. Distortion of 0.5 makes 3x / (1 + 2x) of it.
+    EXPECT_NEAR(heard({{"FMOD Distortion", {{0, 0.5}}}}), 0.75, 1e-3);
+    EXPECT_NEAR(heard({{"Volume", {{0, 0.5}}}, {"FMOD Distortion", {{0, 0.5}}}}), 0.5, 1e-3);  // volume always comes first
+    EXPECT_NEAR(heard({{"FMOD Distortion", {{0, 0.5}}}, {"Volume", {{0, 0.5}}}}), 0.5, 1e-3);
+    EXPECT_NEAR(heard({{"FMOD Echo", {{0, 100}, {1, 0}}}}), 1.0, 1e-3);
+    EXPECT_NEAR(heard({{"FMOD Echo", {{0, 100}, {1, 0}}}}, 700), 0.5, 1e-3);
+    EXPECT_NEAR(heard({{"FMOD Echo", {{0, 100}, {1, 0}}}, {"FMOD Distortion", {{0, 0.5}}}}), 1.0, 1e-3);
+    EXPECT_NEAR(heard({{"FMOD Distortion", {{0, 0.5}}}, {"FMOD Echo", {{0, 100}, {1, 0}}}}), 1.5, 1e-3);
+    EXPECT_NEAR(heard({{"FMOD Highpass", {{0, 500}, {1, 1}}}}), 0, 1e-3);
+    // Every unit but one can be heard, and the notes say which one cannot.
+    for (const auto& t : fev_effect_types()) {
+        const auto e = with(0, {{t.name, {}}});
+        const QStringList missing = planEvent(*doc, e)->notPlayed;
+        const std::string name = t.name;
+        EXPECT_EQ(missing.isEmpty(), name != "SFX Reverb" && !name.starts_with("Reverb ")) << name << ": " << missing.join("; ").toStdString();
+    }
+}
+
+TEST_F(Fmod, AnEchoGoesOnAfterItsSound) {
+    const std::vector<Wanted> echo{{"FMOD Echo", {{0, 1500}, {1, 0.5}}}};
+    FevEvent e = with(0, echo, FevSoundLoopMode::ONESHOT);
+    auto p = playback(e);  // one second of sound
+    auto v = take(*p, 20000);
+    EXPECT_NEAR(v[10000], 0, 1e-4);
+    EXPECT_NEAR(v[12500], 0.5, 1e-3);
+    setWord(e.event_flags.raw, 0x80000);
+    e.event_flags.oneshot = true;
+    p = playback(e);
+    v = take(*p, 20000);
+    EXPECT_NEAR(v[4000], 0.5, 1e-3);
+    EXPECT_NEAR(v[12500], 0, 1e-4);
+    EXPECT_FALSE(p->playing());
+}
+
+TEST_F(Fmod, EffectsThatPlaceASound) {
+    const auto both = [&](const std::vector<Wanted>& effects) {
+        auto p = playback(with(0, effects));
+        std::vector<float> v(400);
+        p->render(v.data(), 200);
+        return std::pair{v[398] * 2.0, v[399] * 2.0};
+    };
+    const auto near = [](std::pair<double, double> is, double left, double right, double by = 2e-3) {
+        EXPECT_NEAR(is.first, left, by);
+        EXPECT_NEAR(is.second, right, by);
+    };
+    // As heard from FMOD.
+    near(both({{"Speaker Level", {}}}), 1.323, 1.323);
+    near(both({{"Speaker Level", {{0, 0.5}, {1, 0}, {2, 0}}}}), 0.5, 0.5);
+    near(both({{"Speaker Level", {{0, 0}, {1, 0.5}, {2, 0}}}}), 0.3535, 0.3535);
+    near(both({{"Speaker Level", {{0, 0}, {1, 0}, {2, 0.5}}}}), 0.25, 0.25);
+    near(both({{"Channel Mix", {{0, 0.5}}}}), 0.5, 0.5);
+    near(both({{"Channel Mix", {{0, 0.5}}}, {"Channel Mix", {{0, 0.25}}}}), 0.125, 0.125);
+    near(both({{"Reverb Balance", {{0, 0.25}, {1, 0.5}}}}), 0.5, 0.5);  // the first is for the reverb
+    near(both({{"Surround pan", {}}}), 0.540, 0.540);
+    near(both({{"Surround pan", {{0, 1}}}}), 0, 0.790);
+    near(both({{"Surround pan", {{0, 0.5}}}}), 0.387, 0.674, 6e-3);
+    near(both({{"Surround pan", {{0, -1}, {1, -1}}}}), 0.5, 0);
+    near(both({{"Surround pan", {{1, 1}}}}), 0.707, 0.707);
+    near(both({{"Surround pan", {{0, -0.75}, {1, 1}}}}), 0.955, 0.301);
+    near(both({{"Surround pan", {{0, -1}, {1, 1}}}, {"Speaker Level", {{0, 0.5}, {1, 0}, {2, 0}}}}), 0.5, 0);
+    near(both({{"Surround pan", {{0, 1}}}, {"Pan", {{0, 0.25}}}}), 0.5, 0.866);  // pan takes the place of both
+}
+
+TEST_F(Fmod, OscillatorsPlayAsLongAsTheyMay) {
+    FevFile f = project();
+    f.sound_definitions[0].waveforms[0] = fev_new_oscillator(FevOscillatorType::SQUARE, 441);
+    f.sound_definitions[2].waveforms[0] = fev_new_oscillator(FevOscillatorType::SINE, 441);
+    load(f);
+    const auto turns = [&](FevEvent e, uint16_t definition) {
+        e.layers[0].sound_instances[0].sound_definition_index = definition;
+        plan = planEvent(*doc, e);
+        EXPECT_TRUE(plan->notPlayed.isEmpty());
+        EXPECT_EQ(plan->sounds, 1);
+        EventPlayback p(plan, lists, 44100, half());
+        take(p, 44100 * 5);  // a tone does not end
+        const auto v = take(p, 44100);
+        EXPECT_NEAR(peak(v), 1, 1e-3);
+        int up = 0;
+        for (size_t i = 1; i < v.size(); ++i) up += v[i - 1] < 0 && v[i] >= 0;
+        EXPECT_EQ(p.state().sounds.size(), 1);
+        return up;
+    };
+    FevEvent e = with(0, {}, FevSoundLoopMode::ONESHOT);
+    EXPECT_NEAR(turns(e, 2), 441, 1);
+    EXPECT_NEAR(turns(e, 0), 220, 1);  // FMOD's squares are an octave lower
+    e.pitch = 0.25f;  // an octave
+    EXPECT_NEAR(turns(e, 2), 882, 1);
+    e.layers[0].sound_instances[0].loop_mode = FevSoundLoopMode::LOOP_AND_CUTOFF;
+    EXPECT_NEAR(turns(e, 2), 882, 1);
+    e.layers[0].sound_instances[0].length = 0.5f;
+    auto p = playback(e);
+    p->setParameter(0, 0.9);
+    take(*p, 1000);
+    EXPECT_EQ(peak(take(*p, 1000)), 0);
+}
+
+TEST_F(Fmod, TimeOffsetAndSpawnIntensity) {
+    // The second sample is flat too and lasts a second: 260 ms are gone.
+    const auto length = [&](const FevEvent& e) {
+        auto p = playback(e);
+        const auto v = take(*p, 9000);
+        return std::count_if(v.begin(), v.end(), [](float x) { return x != 0; });
+    };
+    const auto whole = length(with(0, {}, FevSoundLoopMode::ONESHOT));
+    EXPECT_NEAR(double(whole - length(with(0, {{"Time offset", {{0, 0.2598}}}}, FevSoundLoopMode::ONESHOT))), 2080, 1);
+
+    const auto spawned = [&](double event, double effect) {
+        FevEvent e = with(0, {{"Spawn Intensity", {{0, effect}}}}, FevSoundLoopMode::ONESHOT);
+        e.spawn_intensity = float(event);
+        auto p = playback(e);
+        auto s = std::make_shared<EventPlan>(*plan);
+        s->layers[0].sounds[0].spawnMin = s->layers[0].sounds[0].spawnMax = 0.25;
+        s->layers[0].sounds[0].spawnVoices = 100;
+        EventPlayback q(s, lists, 8000, half());
+        // As many flat sounds lie over each other as begin in one second.
+        return take(q, 24000)[23000] * 2;
+    };
+    EXPECT_NEAR(spawned(1, 1), 4, 0.01);
+    EXPECT_NEAR(spawned(1, 2), 8, 1.01);
+    EXPECT_NEAR(spawned(0.5, 1), 2, 0.01);
+    EXPECT_NEAR(spawned(2, 0.5), 4, 0.01);
+    EXPECT_EQ(spawned(1, 0), 0);  // only the first one
+}
+
 TEST_F(Fmod, ParameterStartsAndCutsSounds) {
     FevEvent e = event("Two");
     e.category.clear();
@@ -506,8 +658,7 @@ TEST_F(Fmod, SaysWhatIsMissing) {
     FevFile f = project();
     std::get<FevWavetableParams>(f.sound_definitions[0].waveforms[0].params).bank_name = "Gone";
     f.banks[0].name = "Gone";
-    f.sound_definitions[2].waveforms[0].type = FevWaveformType::OSCILLATOR;
-    f.sound_definitions[2].waveforms[0].params = FevOscillatorParams{};
+    f.sound_definitions[2].waveforms[0] = fev_new_programmer_sound();
     f.sound_definitions[1].waveforms.clear();
     load(f);
     auto p = playback(ev(0));
@@ -517,7 +668,7 @@ TEST_F(Fmod, SaysWhatIsMissing) {
     take(*p, 200);
     EXPECT_FALSE(p->playing());
     p = playback(ev(1));
-    EXPECT_TRUE(plan->notPlayed.contains("Oscillator in /Tone"));
+    EXPECT_TRUE(plan->notPlayed.contains("Programmer sound in /Tone: the game supplies it"));
 }
 
 TEST_F(Fmod, PlayerTakesAnEvent) {
@@ -538,9 +689,9 @@ TEST_F(Fmod, PlayerTakesAnEvent) {
 
 TEST_F(Fmod, UsualSettingsAreNotListed) {
     FevEvent e = ev(0);
-    EXPECT_FALSE(planEvent(*doc, e)->notPlayed.contains("Spawn intensity"));
-    e.spawn_intensity = 0.5f;
-    EXPECT_TRUE(planEvent(*doc, e)->notPlayed.contains("Spawn intensity"));
+    EXPECT_FALSE(planEvent(*doc, e)->notPlayed.contains("Chance of the spawn intensity"));
+    e.spawn_intensity_randomization = 0.5f;
+    EXPECT_TRUE(planEvent(*doc, e)->notPlayed.contains("Chance of the spawn intensity"));
     FevEvent hum = ev(1);
     hum.layers[0].effect_envelopes.push_back(curve(0x2004, 0, {{0, 0, FevCurveShape::LINEAR}, {1, 0, FevCurveShape::LINEAR}}));
     EXPECT_EQ(planEvent(*doc, hum)->position.filter("Occlusion").size(), 0);
@@ -692,14 +843,14 @@ TEST_F(FmodWindow, Searches) {
 
 TEST_F(FmodWindow, SaysWhatIsNotPlayed) {
     FevFile f = project();
-    f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[1].name = "FMOD Echo";
+    f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[1].name = "SFX Reverb";
     put(dir.filePath("Echo.fev"), fev(f));
     w->open(dir.filePath("Echo.fev"));
     tree()->setCurrentItem(item("Events", "Hum"));
     const QString notes = find<QLabel>("Notes")->text();
     EXPECT_TRUE(notes.contains("Not played"));
     EXPECT_FALSE(notes.contains("Position in the world"));  // its pan level and Doppler are 0
-    EXPECT_TRUE(notes.contains("FMOD Echo")) << notes.toStdString();
+    EXPECT_TRUE(notes.contains("SFX Reverb")) << notes.toStdString();
 }
 
 TEST_F(FmodWindow, PlaysAnEventAndASample) {

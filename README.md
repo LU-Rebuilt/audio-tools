@@ -177,7 +177,7 @@ Open a `.fev`, or a folder of them: `res/audio`, or the client's own folder. The
 
 | You can | How |
 |---|---|
-| Browse | Event groups and events, sound definitions, categories, banks with their samples, reverbs, and the cues, themes, segments and links of interactive music |
+| Browse | Event groups and events, sound definitions, categories, banks with their samples, reverb definitions, and the cues, themes, segments and links of interactive music |
 | Search | By name, over the whole project |
 | Read every setting | With FMOD Designer's names and units. Numbers that Designer does not show are under "As stored in the file" |
 | Play an event | Play (F5), a slider for the distance and one for each parameter. Key off lets go of a sustain point |
@@ -199,24 +199,30 @@ The program decodes the banks' MPEG and PCM samples, all that LU's banks hold, b
 - Events: volume, pitch and their randomization, priorities, max playbacks and what happens beyond them, 2D or 3D with all 3D settings, sound cone, speaker levels, reverb levels, fade times, spawn intensity, oneshot.
 - Parameters: range, velocity, seek speed, loop mode, key off on silence. Layers: priority. Sounds on a layer: start, length, start and loop mode, autopitch, fine tune, volume.
 - Interactive music: volume and reverb; see below.
-- Categories: volume, pitch, max playbacks. Sound definitions: play mode, spawn times and counts, volume, pitch and their randomization, trigger delay, position randomization, and the weight of each waveform.
+- Categories: volume, pitch, max playbacks. Sound definitions: play mode, spawn times and counts, volume, pitch and their randomization, trigger delay, position randomization, the weight of each waveform, and the shape and frequency of oscillators.
+- Reverb definitions: room, decay, reflections and the rest of what Designer shows.
 
-Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: reverbs, what a bank says about itself, and the few settings of effects besides their curves, parameter and mute. Names, categories, user properties and definitions of sounds have their own commands in the menu.
+Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: what a bank says about itself, and the few settings of effects besides their curves, parameter and mute. Names, categories, user properties and definitions of sounds have their own commands in the menu.
 
 **Creating and arranging.** Each of these is one step to undo:
 
-![A new event with a layer and an effect, and the editor for its curve](docs/images/audio-editor-fmod-create.png)
+![A new event with an oscillator, two effects on its layer, and the editor for a curve in hertz](docs/images/audio-editor-fmod-create.png)
 
 | Object | You can |
 |---|---|
 | Event groups, events | create simple and multi-track events, duplicate, rename, move to another group or up and down, delete, set the category (of several at once) and user properties |
 | Layers, sounds on them, parameters | add, duplicate (not parameters), reorder, delete; choose the sound definition, the layer's parameter and the primary one; rename parameters |
-| Effects | add volume, pitch, pan, 3D pan level, occlusion, lowpass and highpass; mute, reorder, delete; edit their curves with the mouse or as numbers. Others that a file has can be muted, moved and deleted, but their curves are only shown |
-| Sound definitions, their folders | create, duplicate, rename, move, delete; add sounds of the banks and silence, reorder them |
+| Effects | add all that FMOD Designer 4.32 has: volume, pitch, the pans, occlusion, speaker level, time offset, spawn intensity, the reverb levels, and FMOD's units such as echo, flange, chorus and the filters; mute, reorder, delete; edit their curves with the mouse or as numbers, in their own units |
+| Sound definitions, their folders | create, duplicate, rename, move, delete; add sounds of the banks, silence, oscillators and programmer sounds, reorder them |
+| Reverb definitions | create from one of FMOD's presets, load another preset, duplicate, rename, reorder, delete. They are only heard when the game asks FMOD for one by its name |
 | Categories | create, rename, reorder, delete. "master" and "music" have to stay |
 | Banks | create with a first sound, add sounds, delete sounds that nothing uses, take an unused bank out of the project |
 
 New objects have the settings that FMOD Designer gives them. What points to an object keeps pointing to it when it is moved or renamed. Before something in use is deleted, a list shows by what. A renamed or moved event keeps its GUID; a new one or a copy gets a new, random one.
+
+Some effects only make sense for one kind of event: pan for 2D, and 3D pan level, speaker spread and occlusion for 3D. The program offers only those that fit, as Designer leaves the others out of the `.fev`. The client's own files use volume, pitch, pan, 3D pan level, occlusion, the simple lowpass and one highpass, and no oscillators, programmer sounds or reverb definitions.
+
+A **programmer sound** comes from the game while it runs. The file only says that there is one, so the program cannot play it, and the game has to be made for it.
 
 **How the game finds events.** The 1.10.64 client goes by an event's GUID and nothing else:
 - An event that the game uses can be renamed and moved, and so can the groups around it.
@@ -250,13 +256,15 @@ The program does not put events into "master" itself. A new event gets the categ
 
 **Saving.** Only files that changed are written: the `.fev`, and each bank with a new sound. A list shows them first with every change: what was created, deleted, renamed and moved, then settings and sounds. What only follows from those is in closed parts of the list. It warns when the files are in a game folder. The first time a file is overwritten, the old one stays beside it as `NAME.before-edits.fev` or `.fsb`. The program writes everything beside the old files, reads it back and compares it, and only then puts it in their place; if anything fails, the old files stay. Encrypted banks stay encrypted. A project you did not edit saves byte for byte. In another folder, Save as writes the banks that did not change only if you ask for it. A write-protected file is not overwritten: a client's files often are.
 
-**What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves, pan, FMOD's simple lowpass and the speaker levels; the volume and direction of 3D events. Two sliders set where the event is.
+**What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; all effects of the layers but one, in their order; oscillators; the speaker levels; the volume and direction of 3D events. Two sliders set where the event is.
 
-How this was measured: test projects and a sample of LU's own events were played by the game's version of FMOD, and level, pitch and timing compared with this program. Stereo speakers are assumed.
+How this was measured: test projects and a sample of LU's own events were played by the game's version of FMOD, and level, pitch and timing compared with this program. FMOD's effect units were measured one by one with impulses, tones and noise; the program makes their sound itself, nearly all of them to within 1 %. Stereo speakers are assumed.
 
 **What it does not.** One event plays at a time, so limits on how many may play at once have no effect. Anything else that is missing or simplified is listed for each event, under "Not played", "Approximated" and "Position in the world". The main ones:
-- Effects other than the simple lowpass, such as echo and reverb; spawn intensity.
-- Sounds that the game supplies itself, and oscillators.
+- The effect "SFX Reverb": how FMOD makes it is not known.
+- Reverb Level and the wet part of Reverb Balance, and reverb definitions: FMOD has that reverb only while the game asks for one.
+- Programmer sounds, which only the game has.
+- Surround pan is a little off between the middle and the speakers, by up to 5 % of the full level.
 
 **Position in the world.** What the place of a 3D event does beyond distance and direction has a list of its own, with only what the event's settings can make audible:
 - The sound cone, scattered positions and the speaker spread.
@@ -271,7 +279,7 @@ Some events are silent up close, because their first sound starts further away. 
 
 A `.fev` can hold music that changes with the game, such as the client's `Music_Global`. The game begins and ends **cues**. A cue plays a **theme**, which is made of **segments** of sound, and **links** say which segment can follow which, and when. A **parameter** such as Intensity decides between them.
 
-**Seeing it.** Under "Interactive music" are the cues, themes with their segments and links, parameters, timelines and scenes. For everything in a theme, the program draws the theme: a triangle marks where it can start, a dashed arrow has a condition. A click on a segment or an arrow selects it. A `.fev` does not store the names of themes and segments, so they are called after their cue or first file, with their number.
+**Seeing it.** Under "Interactive music" are the cues, themes with their segments and links, parameters, timelines and scenes. For everything in a theme, the program draws the theme: a triangle marks where it can start, a dashed arrow has a condition. A click on a segment or an arrow selects it. A **scene** lists the cues and the themes they play. FMOD only looks at the scene with the number 1, and a cue that is not in it cannot begin. A `.fev` does not store the names of themes and segments, so they are called after their cue or first file, with their number.
 
 **Playing it.** Select a cue or theme and press Begin. End, Prompt and the parameters do what the game can do, and more cues can begin while others play. The drawing shows where the music is. It keeps playing while you look at other parts of it.
 
@@ -282,7 +290,8 @@ A `.fev` can hold music that changes with the game, such as the client's `Music_
 | Cues | create, rename, duplicate, delete, choose the theme |
 | Themes | create, duplicate with their segments, delete; set playback, default transition, timeout, crossfade and synchronization; choose start and end segments, their order and conditions |
 | Segments | create, duplicate, move to another theme, delete; set tempo, time signature, beats to synchronize on, play mode and timeline; add, swap, reorder and remove files |
-| Links | create, delete, change the target, condition, order, and whether they act at the segment's end, on a bar or on a beat |
+| Links | drag from one segment to another in the drawing to create one, or out of a segment and back for a loop; drag either end of an arrow to another segment; delete, change the condition, order, and whether they act at the segment's end, on a bar or on a beat |
+| Scene | choose the theme that each cue plays, add cues to it and take them out |
 | Parameters, timelines | create, delete; rename parameters |
 
 A segment's files are sounds of a bank: add a new sound to a bank first. The length of a segment follows from its longest file, in whole beats. **The game finds cues and parameters by name or number**, so what it asks for does not play any more once it is renamed or deleted; the program warns first. It also lists what uses an object before deleting it.
@@ -293,8 +302,7 @@ How the music goes on was measured like the events: the order of segments, the t
 
 **What it does not:**
 - give themes and segments names of their own, because the file has no place for them;
-- change links by dragging in the drawing;
-- change scenes, other than the theme of each cue;
+- create more scenes, because FMOD ignores all but the first;
 - set the play modes that only newer versions of FMOD have.
 
 ### ndaudio_dump

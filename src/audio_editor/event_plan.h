@@ -9,7 +9,7 @@
 #include "fsb_banks.h"
 
 #include "fmod/fdp/fdp_music.h"
-#include "fmod/fev/fev_types.h"
+#include "fmod/fev/fev_edit.h"
 
 #include <QStringList>
 
@@ -20,6 +20,8 @@ class FmodDocument;
 struct EventChoice {  // one waveform of a sound definition
     std::shared_ptr<const BankSound> sound;  // nothing: "don't play", or what cannot be played
     uint32_t weight = 0;
+    int tone = -1;     // else FMOD's own tone of this shape, which never ends by itself
+    double hertz = 0;
 };
 
 struct EventSound {  // one sound on a layer
@@ -53,6 +55,18 @@ struct EventCurve {
     double at(double x) const;
 };
 
+// One of FMOD's effect units, which works on all sounds of a layer together.
+struct EventEffect {
+    struct Setting {
+        int number;
+        EventCurve curve;
+        const lu::assets::FevEffectCurve* range;
+        uint32_t mapping;
+    };
+    std::string name;
+    std::vector<Setting> settings;
+};
+
 struct EventLayer {
     int parameter = -1;  // none: always on
     std::vector<EventSound> sounds;
@@ -60,13 +74,22 @@ struct EventLayer {
     std::vector<EventCurve> occlusion;  // how much quieter: 1 is silent
     std::vector<EventCurve> panLevel;   // in place of the event's
     std::vector<EventCurve> pan;        // 0 right, 1 left
-    std::vector<EventCurve> lowpass;    // FMOD Lowpass Simple, 0 to 1
-    bool lowpassByOctaves = true;       // else in even steps of frequency
+    std::vector<EventCurve> front, center, rear;     // Speaker Level, in place of the event's levels
+    std::vector<EventCurve> toTheSide, toTheFront;   // Surround pan: 0 left or back, 1 right or front
+    std::vector<EventCurve> gains;                   // Channel Mix and the dry part of Reverb Balance
+    std::vector<EventCurve> startAt;                 // Time offset
+    std::vector<EventCurve> intensity;               // of spawning, 1: four times as often
+    std::vector<EventEffect> effects;                // one after the other
 };
 
 // How much of a sound's left and right side comes out left and right.
 struct Sides {
     double leftToLeft = 1, leftToRight = 0, rightToLeft = 0, rightToRight = 1;
+};
+
+// How loud each speaker is, before two of them have to do.
+struct Speakers {
+    double left = 1, right = 1, center = 0, rearLeft = 0, rearRight = 0;
 };
 
 struct EventParameter {
@@ -90,7 +113,8 @@ struct EventPlan {
     double minDistance = 0, maxDistance = 0;
     bool inSpace = false;                    // 3D: its direction is heard as far as the pan level says
     double panLevel = 1;                     // 1: all of it, 0: none, as a 2D event
-    double left = 1, right = 1;              // of a 2D event, or the 2D share in space
+    Speakers speakers;                       // of a 2D event, or the 2D share in space
+    double intensity = 1;                    // spawns this many times as often
     double farthest = 0;                     // for a slider; 0: distance changes nothing
     std::vector<EventParameter> parameters;
     std::vector<EventLayer> layers;

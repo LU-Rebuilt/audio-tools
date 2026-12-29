@@ -2,10 +2,12 @@
 
 #include "fmod_document.h"
 
+#include "fmod/effects/fmod_effects.h"
 #include "fmod/fev/fev_edit.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <optional>
 
 namespace audio_editor {
@@ -152,7 +154,10 @@ void addDefinition(FmodDocument& doc, const FevSoundInstance& instance, EventSou
         if (const auto* t = std::get_if<FevWavetableParams>(&w.params)) {
             choice.sound = findSound(doc, t->bank_name, t->bank_sample_index, t->length_ms, s.loop, sounds, plan);
         } else if (w.type == FevWaveformType::OSCILLATOR) {
-            once(plan.notPlayed, "Oscillator in " + s.name);
+            const auto* t = std::get_if<FevOscillatorParams>(&w.params);
+            choice.tone = t ? int(t->type) : -1;
+            choice.hertz = t ? double(t->frequency) : 0;
+            plan.sounds += choice.tone >= 0;
         } else if (w.type == FevWaveformType::PROGRAMMER) {
             once(plan.notPlayed, "Programmer sound in " + s.name + ": the game supplies it");
         }
@@ -260,16 +265,10 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
         if (ev.threed_position_randomization) once(plan.position, kScattered);
         if (mode & 0x00040000) once(plan.approximated, "Head relative: the distance counts from the listener either way.");
     }
-    // Two speakers get the levels of all together: the middle and the rear ones at their share
-    // of the power, the sides and the low one not at all. An event in 3D uses them for its 2D share.
-    auto side = [&](double front, double rear) {
-        const double c = ev.speaker_c;
-        return std::sqrt(front * front + c * c / 2 + rear * rear / 4);
-    };
-    plan.left = side(ev.speaker_l, ev.speaker_lr);
-    plan.right = side(ev.speaker_r, ev.speaker_rr);
+    plan.speakers = {ev.speaker_l, ev.speaker_r, ev.speaker_c, ev.speaker_lr, ev.speaker_rr};
     if (ev.reverb_wet_level != 0 || ev.reverb_dry_level != 0) once(plan.notPlayed, "Reverb level");
-    if (ev.spawn_intensity != 1 || ev.spawn_intensity_randomization != 0) once(plan.notPlayed, "Spawn intensity");
+    plan.intensity = std::max<double>(ev.spawn_intensity, 0);
+    if (ev.spawn_intensity_randomization != 0) once(plan.notPlayed, "Chance of the spawn intensity");
     if (ev.auto_distance_filtering) once(plan.notPlayed, "Distance filtering");
 
     const int count = int(plan.parameters.size());
@@ -281,27 +280,44 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
         if (off && !l.sound_instances.empty()) once(plan.notPlayed, "A layer that is switched off");
         // Effects work on the layer's own sounds: without any they change nothing.
         if (off || l.sound_instances.empty()) continue;
-        for (const auto& e : l.effect_envelopes) {
+        std::map<size_t, size_t> units;  // first envelope of one of FMOD's effects -> its place in the layer
+        for (size_t at = 0; at < l.effect_envelopes.size(); ++at) {
+            const auto& e = l.effect_envelopes[at];
             if ((e.envelope_flags & 1) || e.points.empty()) continue;  // muted
+            const std::string effect = fev_effect_name(e, l.effect_envelopes);
+            const auto* curve = fev_effect_curve(e, l.effect_envelopes);
+            const int number = e.dsp_effect_index;
+            const uint32_t bits = e.envelope_flags;
             std::vector<EventCurve>* target = nullptr;
-            if (e.envelope_flags & 0x8) target = &layer.volume;
-            else if (e.envelope_flags & 0x10) target = &layer.pitch;
-            else if (e.envelope_flags & kPan) target = &layer.pan;
-            else if (e.name == "FMOD Lowpass Simple" && e.dsp_effect_index == 0) {
-                target = &layer.lowpass;
-                layer.lowpassByOctaves = e.enabled == 1;
-            } else if (e.envelope_flags & kPanLevel) {
-                if (!plan.inSpace) continue;
-                target = &layer.panLevel;
-            } else if (e.envelope_flags & kOcclusion) {
-                // The second curve is for the reverb.
-                if (!plan.inSpace || e.parent_envelope_index >= 0) continue;
-                target = &layer.occlusion;
-            } else if (e.envelope_flags & kSpread) {
-                continue;  // addPosition()
+            EventEffect* unit = nullptr;
+            if (bits & 0x8) target = &layer.volume;
+            else if (bits & 0x10) target = &layer.pitch;
+            else if (bits & kPan) target = &layer.pan;
+            else if (bits & 0x40) target = &layer.startAt;
+            else if (bits & 0x1000) target = &layer.intensity;
+            else if (bits & kSpread) continue;  // addPosition()
+            else if (bits & kPanLevel) target = &layer.panLevel;
+            else if (bits & kOcclusion) target = &layer.occlusion;
+            else if (bits & 0x80) {
+                if (number > 1) continue;  // the subwoofer, which two speakers leave out
+                target = number == 0 ? &layer.toTheSide : &layer.toTheFront;
+            } else if (bits & 0x200 || (bits & 0x800 && number == 0)) {
+                once(plan.notPlayed, effectName(l, e) + ": FMOD has a reverb only while the game asks for one");
+                continue;
+            } else if (bits & 0x800) target = &layer.gains;
+            else if (effect == "Channel Mix" && curve) target = &layer.gains;
+            else if (effect == "Speaker Level" && curve) target = curve->flags2 & 0x300 ? &layer.front : curve->flags2 & 0xc00 ? &layer.center : &layer.rear;
+            else if (curve && fmod_effect(effect, 44100)) {
+                const size_t first = fev_effect_envelopes(l, at).front();
+                if (const auto [it, isNew] = units.try_emplace(first, layer.effects.size()); isNew) layer.effects.push_back({effect, {}});
+                unit = &layer.effects[units[first]];
             } else {
                 once(plan.notPlayed, "Effect: " + effectName(l, e));
                 continue;
+            }
+            if (bits & (kPanLevel | kOcclusion)) {
+                // The second curve of the occlusion is for the reverb.
+                if (!plan.inSpace || (bits & kOcclusion && e.parent_envelope_index >= 0)) continue;
             }
             if (e.control_parameter_index < 0 || e.control_parameter_index >= count) {
                 once(plan.notPlayed, effectName(l, e) + " curve without a parameter");
@@ -309,8 +325,10 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
             }
             EventCurve c{e.control_parameter_index, e.points};
             std::stable_sort(c.points.begin(), c.points.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
-            target->push_back(std::move(c));
+            if (unit) unit->settings.push_back({number, std::move(c), curve, e.enabled});
+            else target->push_back(std::move(c));
         }
+        if (!layer.toTheSide.empty() || !layer.toTheFront.empty()) once(plan.approximated, "Surround pan: up to 5 % of the full level off between the middle and the speakers.");
         if (plan.inSpace) addPosition(ev, l, layer, plan);
         for (const auto& i : l.sound_instances) {
             EventSound s;

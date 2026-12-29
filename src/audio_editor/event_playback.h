@@ -5,8 +5,12 @@
 #include "event_plan.h"
 #include "seq_timing.h"  // Random
 
+#include "fmod/effects/fmod_effects.h"
+
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 
 namespace audio_editor {
 
@@ -47,7 +51,13 @@ public:
 
 private:
     struct Voice {
-        const BankSound* sound = nullptr;  // nothing: silence
+        const BankSound* sound = nullptr;
+        std::optional<lu::assets::FmodOscillator> tone;  // neither: silence
+        double hertz = 0;
+        float last = 0, next = 0;          // of the tone
+        int begun = 0;                     // frames of it that were heard
+        bool sounds() const { return sound || tone; }
+        QString name;
         double position = 0;               // frames of the sound
         double wait = 0;                   // seconds: a delay, or what is left of the silence
         double volume = 1, octaves = 0;    // drawn by chance
@@ -65,14 +75,14 @@ private:
         std::vector<Voice> voices;
     };
     struct Parameter { double x = 0, target = 0; size_t passed = 0; bool sustained = false, seeking = false; };
-    struct Filter { double state[2][2] = {}; };  // of a layer: two steps for each side
 
     void piece(float* stereo, size_t frames);
     void moveParameters(double dt);
-    Voice newVoice(const EventSound& s);
+    Voice newVoice(const EventLayer& layer, const EventSound& s);
     const EventChoice* pick(const EventSound& s);
     void play(Voice& v, float* stereo, size_t frames, const Sides& gain, double speed, double fineTune);
     double valueOf(const std::vector<EventCurve>& curves, double otherwise) const;  // of the last one
+    std::pair<double, double> twoSpeakers(const EventLayer& layer) const;  // left and right
     Sides sides(const EventLayer& layer, bool mono) const;
     bool mayGoOn() const;
 
@@ -85,7 +95,8 @@ private:
     std::vector<Parameter> parameters_;
     std::vector<std::vector<Running>> layers_;
     double volume_ = 1, octaves_ = 0;
-    std::vector<Filter> filters_;
+    std::vector<std::vector<std::unique_ptr<lu::assets::FmodEffect>>> effects_;  // of each layer
+    double ringing_ = 0;  // seconds until an echo or the like can be thought over
     std::vector<float> layerSound_;
     double distance_ = 0, direction_ = 0;
     double seconds_ = 0;
