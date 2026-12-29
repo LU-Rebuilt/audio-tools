@@ -226,7 +226,7 @@ FmodObject FmodDocument::object(const FmodPlace& p) const {
     switch (p.kind) {
     case FmodPlace::Nothing: case FmodPlace::Group: case FmodPlace::Bank: break;
     case FmodPlace::Music: case FmodPlace::Cue: case FmodPlace::Theme: case FmodPlace::Segment: case FmodPlace::Link:
-    case FmodPlace::MusicParameter: case FmodPlace::Timeline: return object(p, const_cast<FdpMusic&>(music_));
+    case FmodPlace::MusicParameter: case FmodPlace::Timeline: case FmodPlace::Scene: return object(p, const_cast<FdpMusic&>(music_));
     case FmodPlace::Event: o.event = events_.at(i); break;
     case FmodPlace::Category: o.category = categories_.at(i); break;
     case FmodPlace::Reverb: if (p.index >= 0) o.reverb = &const_cast<FevFile&>(fev_).reverb_definitions.at(i); break;

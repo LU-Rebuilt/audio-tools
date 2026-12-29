@@ -1,5 +1,7 @@
 #include "music_playback.h"
 
+#include "fmod/fdp/fdp_music_edit.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -106,11 +108,8 @@ uint32_t MusicPlayback::themeOf(uint32_t segment) const {
 }
 
 const MusicPlayback::Theme* MusicPlayback::themeOfCue(uint32_t cue) const {
-    for (const auto& s : music_->scenes)
-        for (const auto& c : s.cue_instances)
-            if (c.cue_id == cue)
-                if (const auto t = themes_.find(c.theme_id); t != themes_.end()) return &t->second;
-    return nullptr;
+    const auto t = themes_.find(fdp_cue_theme(*music_, cue));
+    return t == themes_.end() ? nullptr : &t->second;
 }
 
 uint32_t MusicPlayback::target() const {

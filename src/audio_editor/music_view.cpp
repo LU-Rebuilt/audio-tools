@@ -119,7 +119,7 @@ void FmodView::addMusic(const FmodNode& node) {
     }
     if (!m.scenes.empty()) {
         auto* folder = entry(music, QString("Scenes (%1)").arg(m.scenes.size()));
-        for (const auto& s : m.scenes) entry(folder, QString("Scene %1").arg(s.scene_id), nodeOf("scene", s.scene_id));
+        for (const auto& s : m.scenes) put(folder, QString("Scene %1").arg(s.scene_id), "scene", FmodPlace::Scene, s.scene_id);
     }
 }
 
@@ -141,6 +141,17 @@ void FmodView::musicProperties(const FmodPlace& p, QList<Property>& list) const 
     if (p.kind == FmodPlace::Cue) {
         const uint32_t theme = fdp_cue_theme(m, id);
         list.append(asks("Plays theme", theme ? themeName(m, theme) : QString("none"), "cue theme"));
+    } else if (p.kind == FmodPlace::Scene) {
+        // Its cues, each to be given another theme.
+        list.clear();
+        for (const auto& s : m.scenes)
+            if (s.scene_id == id)
+                for (const auto& c : s.cue_instances) {
+                    Property x = asks(cueName(m, c.cue_id), "plays " + themeName(m, c.theme_id), id == FDP_SCENE ? "cue theme" : QString());
+                    x.kind = FmodPlace::Cue;
+                    x.id = int(c.cue_id);
+                    list.append(x);
+                }
     } else if (p.kind == FmodPlace::Theme) {
         const auto* t = fdp_theme(m, id);
         if (!t) return;
@@ -355,11 +366,27 @@ QList<FmodView::Action> FmodView::musicActions(const FmodPlace& p) {
         break;
     case FmodPlace::Cue:
         ask("Theme…", "cue theme");
+        add("Take out of the scene", [=, this] {
+            if (askWarning("Take out of the scene", QString("The cue %1 stays, but plays nothing. ").arg(cueName(doc_.music(), id)) + kGone, {}, "Take out")) setCueTheme(doc_, id, 0);
+        }, fdp_cue_theme(m, id) != 0);
         line();
         add("Rename…", [=, this] { if (const auto name = askName("Rename cue", "Name", cueName(doc_.music(), id), kByName)) renameCue(doc_, id, *name); });
         add("Duplicate", [=, this] { duplicateCue(doc_, id); });
         line();
         remove("cue", "The cue " + cueName(m, id), [=, this] { deleteCue(doc_, id); }, true);
+        break;
+    case FmodPlace::Scene:
+        add("Add cue…", [=, this] {
+            const auto& now = doc_.music();
+            Choices cues;
+            for (const auto& [cue, name] : now.cues)
+                if (!fdp_cue_theme(now, cue)) cues.add(cue, QString::fromStdString(name));
+            if (cues.ids.isEmpty()) throw std::runtime_error("Every cue of the music is in the scene already.");
+            const int k = askChoice("Add cue", "Cue that plays nothing yet", cues.names, 0);
+            if (k < 0) return;
+            const auto c = themes(now);
+            if (const int t = askChoice("Add cue", "Theme that the cue " + cues.names[k] + " plays", c.names, 0); t >= 0) setCueTheme(doc_, cues.ids[k], c.ids[t]);
+        }, id == FDP_SCENE && !m.themes.empty());
         break;
     case FmodPlace::MusicParameter:
         add("Rename…", [=, this] { if (const auto name = askName("Rename parameter", "Name", musicParameterName(doc_.music(), id), kParameter)) renameMusicParameter(doc_, id, *name); });

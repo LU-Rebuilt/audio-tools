@@ -71,6 +71,7 @@ void removeSegmentFile(FmodDocument& doc, uint32_t segment, int file);
 
 void createLink(FmodDocument& doc, uint32_t from, uint32_t to);
 void setLinkEnd(FmodDocument& doc, uint32_t link, uint32_t to);
+void setLinkStart(FmodDocument& doc, uint32_t link, uint32_t from);  // with the lowest priority there
 void setLinkCondition(FmodDocument& doc, uint32_t link, const std::vector<lu::assets::FdpMusicCondition>& condition);
 bool canMoveLink(const FmodDocument& doc, uint32_t link, int by);
 void moveLink(FmodDocument& doc, uint32_t link, int by);  // in the priority of its segment's links

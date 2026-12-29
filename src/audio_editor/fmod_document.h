@@ -20,7 +20,7 @@ namespace audio_editor {
 // of the file. `part` and `sound` are FmodObject's. Groups count with the one around them first.
 // Those of the interactive music have their number in the file for a place, which stays the same.
 struct FmodPlace {
-    enum Kind { Nothing, Event, Category, Definition, Group, Bank, Reverb, Music, Cue, Theme, Segment, Link, MusicParameter, Timeline } kind = Nothing;
+    enum Kind { Nothing, Event, Category, Definition, Group, Bank, Reverb, Music, Cue, Theme, Segment, Link, MusicParameter, Timeline, Scene } kind = Nothing;
     int index = 0;
     int part = -1, sound = -1;
     bool operator==(const FmodPlace&) const = default;

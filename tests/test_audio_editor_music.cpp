@@ -12,7 +12,9 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTimer>
 #include <QUndoStack>
@@ -595,6 +597,12 @@ TEST_F(Score, Links) {
     step([&] { setLinkEnd(*doc, 1, 3); });
     EXPECT_EQ(changes(), QStringList{"link Flat (1) -> Flat (2), link 1: To Flat (2) > Tone (3)"});
     doc->undoStack().undo();
+    step([&] { setLinkStart(*doc, 1, 2); });
+    EXPECT_EQ(m().links_from.at(2), (std::vector<uint32_t>{2, 3, 4, 1}));
+    EXPECT_EQ(changes(), QStringList{"link Flat (1) -> Flat (2), link 1: From Flat (1) > Flat (2)"});
+    doc->undoStack().undo();
+    fails([&] { setLinkStart(*doc, 1, 9); });
+    fails([&] { setLinkStart(*doc, 9, 1); });
     step([&] { setLinkCondition(*doc, 1, {onCue(3)}); });
     EXPECT_EQ(changes(), QStringList{"link Flat (1) -> Flat (2), link 1: Condition none > on cue hit"});
     step([&] { setLinkCondition(*doc, 1, {}); });
@@ -706,6 +714,102 @@ TEST_F(ScoreWindow, ShowsHowTheMusicGoes) {
     EXPECT_EQ(property("Condition")->text(1), "target theme is night (2)");
     select(FmodPlace::Cue, 1);
     EXPECT_EQ(property("Plays theme")->text(1), "day (1)");
+}
+
+TEST_F(ScoreWindow, LinksAreDraggedInTheDrawing) {
+    select(FmodPlace::Theme, 1);
+    auto* map = view()->map();
+    const auto& m = document().music();
+    const auto mouse = [&](QEvent::Type type, const QPoint& at, Qt::MouseButton button = Qt::LeftButton) {
+        const bool move = type == QEvent::MouseMove, up = type == QEvent::MouseButtonRelease;
+        QMouseEvent e(type, at, map->mapToGlobal(at), move ? Qt::NoButton : button, up ? Qt::NoButton : button, {});
+        QApplication::sendEvent(map, &e);
+    };
+    const auto drag = [&](const QPoint& from, const QList<QPoint>& by, Qt::MouseButton button = Qt::LeftButton) {
+        mouse(QEvent::MouseButtonPress, from, button);
+        for (const auto& p : by) mouse(QEvent::MouseMove, p, button);
+        mouse(QEvent::MouseButtonRelease, by.isEmpty() ? from : by.last(), button);
+        QApplication::processEvents();
+    };
+    const QPoint a = map->box(1).center(), b = map->box(2).center(), tone = map->box(3).center();
+    const auto text = [&] { return document().undoStack().command(document().undoStack().index() - 1)->text(); };
+    const auto undo = [&] {
+        document().undoStack().undo();
+        QApplication::processEvents();
+        EXPECT_EQ(document().bytes(), original);
+        select(FmodPlace::Theme, 1);
+    };
+    // A new link to a segment of another theme.
+    drag(a, {a + QPoint(40, 10), tone});
+    EXPECT_EQ(text(), "Link Flat (1) to Tone (3)");
+    EXPECT_EQ(current(), "→ Tone (3)");
+    EXPECT_EQ(m.links.size(), 5u);
+    undo();
+    // Out and back in: to itself.
+    drag(a, {{a.x(), map->box(1).bottom() + 8}, a});
+    EXPECT_EQ(text(), "Link Flat (1) to Flat (1)");
+    undo();
+    // The end of a link, then its beginning.
+    const auto on = [&](uint32_t link, bool near) {
+        const uint32_t from = fdp_link_start(m, link), to = fdp_link(m, link)->lnkd.end_segment_id;
+        const QRect x = map->box(from).adjusted(0, 0, 60, 0), y = map->box(to);
+        for (int dx = 1; dx < 60; ++dx)
+            for (int dy = 0; dy < 60; ++dy)
+                if (const QPoint p(near ? map->box(from).right() + dx : y.left() - dx, (near ? x : y).top() + dy); map->linkAt(p) == link && !map->segmentAt(p)) return p;
+        return QPoint();
+    };
+    drag(on(1, false), {b + QPoint(-120, 30), tone});
+    EXPECT_EQ(text(), "Link to Tone (3)");
+    EXPECT_EQ(fdp_link(m, 1)->lnkd.end_segment_id, 3u);
+    undo();
+    drag(on(3, true), {b, a});
+    EXPECT_EQ(text(), "Link from Flat (1)");
+    EXPECT_EQ(fdp_link_start(m, 3), 1u);
+    EXPECT_EQ(m.links_from.at(1), (std::vector<uint32_t>{1, 3}));  // behind the one that was there
+    EXPECT_FALSE(fdp_link(m, 3)->condition.empty());
+    EXPECT_EQ(said(projectChanges(document().savedProject(), document().fev())), QStringList{"link Flat (2) -> Tone (3), link 3: From Flat (2) > Flat (1)"});
+    undo();
+    // Nothing: beside a segment, where it was, from another theme, with another button, and after Esc.
+    drag(a, {a + QPoint(40, 0), {2, 2}});
+    drag(on(1, false), {a, b});
+    drag(tone, {tone + QPoint(0, 40), a});
+    drag(on(3, true), {b, tone});
+    drag(a, {b, b}, Qt::RightButton);
+    mouse(QEvent::MouseButtonPress, a);
+    mouse(QEvent::MouseMove, b);
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, {});
+    QApplication::sendEvent(map, &escape);
+    mouse(QEvent::MouseButtonRelease, b);
+    EXPECT_FALSE(document().undoStack().canUndo());
+    EXPECT_EQ(document().bytes(), original);
+    // A click still selects.
+    drag(b, {});
+    EXPECT_EQ(current(), "Flat (2)");
+    drag(on(1, false), {});
+    EXPECT_EQ(current(), "→ Flat (2)");
+}
+
+TEST_F(ScoreWindow, TheSceneSaysWhatCuesPlay) {
+    select(FmodPlace::Scene, 1);
+    ASSERT_TRUE(property("night"));
+    EXPECT_EQ(property("night")->text(1), "plays night (2)");
+    EXPECT_TRUE(view()->findChild<QLabel*>("Hint")->text().contains("order of the cues does not matter"));
+    choice = "hit (3)";
+    emit properties()->itemDoubleClicked(property("night"), 1);
+    QApplication::processEvents();
+    EXPECT_EQ(fdp_cue_theme(document().music(), 2), 3u);
+    EXPECT_EQ(current(), "night");
+    ASSERT_TRUE(run("Take out of the scene"));
+    EXPECT_TRUE(warning.contains("stays, but plays nothing"));
+    EXPECT_EQ(fdp_cue_theme(document().music(), 2), 0u);
+    EXPECT_EQ(document().music().scenes[0].cue_instances.size(), 2u);
+    EXPECT_FALSE(run("Take out of the scene"));
+    select(FmodPlace::Scene, 1);
+    EXPECT_FALSE(property("night"));
+    choice = "night";
+    view()->askChoice = [this](const QString&, const QString& label, const QStringList& l, int) { return int(l.indexOf(label.startsWith("Cue") ? "night" : "no cue (2)")); };
+    ASSERT_TRUE(run("Add cue…"));
+    EXPECT_EQ(fdp_cue_theme(document().music(), 2), 2u);
 }
 
 TEST_F(ScoreWindow, ChangesFromTheMenu) {
@@ -855,6 +959,9 @@ TEST(RealFmodMusic, EveryKindOfStep) {
             const uint32_t id = m.cues[i].first;
             check("rename cue", [&] { renameCue(*doc, id, "new name"); }, {"renamed cue new name"});
             check("duplicate cue", [&] { duplicateCue(*doc, id); }, {"created cue "});
+            const uint32_t theme = fdp_cue_theme(m, id), other = m.themes[m.themes[0].thmd.theme_id == theme ? 1 : 0].thmd.theme_id;
+            check("cue in the scene", [&] { setCueTheme(*doc, id, other); }, {"cue "});
+            if (theme) check("cue out of the scene", [&] { setCueTheme(*doc, id, 0); }, {"cue "});
             check("delete cue", [&] { deleteCue(*doc, id); }, {"deleted cue ", "deleted link ", "theme "});
         }
         for (const size_t i : some(m.themes.size())) {
@@ -881,6 +988,11 @@ TEST(RealFmodMusic, EveryKindOfStep) {
             const uint32_t id = m.links[i].lnkd.link_id;
             check("condition", [&] { setLinkCondition(*doc, id, {onCue(m.cues.back().first)}); }, {"link "});
             check("delete link", [&] { deleteLink(*doc, id); }, {"deleted link "});
+            const uint32_t from = fdp_link_start(m, id), to = m.links[i].lnkd.end_segment_id;
+            for (const auto& x : {m.segments.front().sgmd.segment_id, m.segments.back().sgmd.segment_id}) {
+                if (x != to) check("link end", [&] { setLinkEnd(*doc, id, x); }, {"link "});
+                if (x != from) check("link start", [&] { setLinkStart(*doc, id, x); }, {"link "});
+            }
         }
         for (const auto& p : std::vector(m.parameters)) check("delete parameter", [&, id = p.first] { deleteMusicParameter(*doc, id); }, {"deleted parameter of the music ", "link ", "theme "});
         for (const uint32_t t : std::vector(m.timelines)) check("delete timeline", [&] { deleteTimeline(*doc, t); }, {"deleted timeline ", "segment "});

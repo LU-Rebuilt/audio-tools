@@ -2,7 +2,10 @@
 
 #include "fmod_dialogs.h"
 #include "music_map.h"
+#include "music_objects.h"
 #include "music_player.h"
+
+#include "fmod/fdp/fdp_music_edit.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -309,6 +312,13 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     });
     connect(map_, &MusicMap::segmentPicked, this, [this](uint32_t s) { pick({FmodPlace::Segment, int(s)}); });
     connect(map_, &MusicMap::linkPicked, this, [this](uint32_t l) { pick({FmodPlace::Link, int(l)}); });
+    connect(map_, &MusicMap::linkDrawn, this, [this](uint32_t from, uint32_t to) { attempt([&] { createLink(doc_, from, to); }); });
+    connect(map_, &MusicMap::linkMoved, this, [this](uint32_t link, bool start, uint32_t to) {
+        const auto* l = fdp_link(doc_.music(), link);
+        if (!l || (start ? fdp_link_start(doc_.music(), link) : l->lnkd.end_segment_id) == to) return;
+        attempt([&] { start ? setLinkStart(doc_, link, to) : setLinkEnd(doc_, link, to); });
+    });
+    connect(map_, &MusicMap::dragged, this, [this](const QPoint& at) { mapArea_->ensureVisible(at.x(), at.y(), 20, 20); });
     connect(music_, &MusicPlayer::starting, this, &FmodView::stopSound);
     connect(music_, &MusicPlayer::failed, this, &DocumentView::failed);
     connect(music_, &MusicPlayer::nowPlaying, map_, &MusicMap::setPlaying);
@@ -566,6 +576,9 @@ void FmodView::show(QTreeWidgetItem* item) {
     sampleButtons_->setVisible(plays == Plays::Sample && count <= 1);
     hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. A right-click shows what else can be done.");
     if (here.kind == FmodPlace::Reverb) hint_->setText("A reverb definition is only heard when the game asks FMOD for it by its name. The project does not say where that is. " + (node ? hint_->text() : QString()));
+    if (here.kind == FmodPlace::Scene)
+        hint_->setText(here.index == int(FDP_SCENE) ? "FMOD looks here for the theme that a cue plays. The order of the cues does not matter. Double-click one to give it another theme."
+                                                    : QString("FMOD only looks at scene %1, so this one does nothing.").arg(FDP_SCENE));
     hint_->setVisible(node != nullptr || here.kind == FmodPlace::Reverb);
     if (plays == Plays::Sample && count <= 1) {
         bool there = false;

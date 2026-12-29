@@ -108,8 +108,7 @@ void MusicPlayer::setObject(const FmodPlace& place) {
 void MusicPlayer::ready() {
     if (!music_) {
         auto m = std::make_shared<FdpMusic>(doc_.music());
-        if (m->scenes.empty()) m->scenes.push_back({1, {}});
-        for (const auto& t : m->themes) m->scenes[0].cue_instances.push_back({kTheme | t.thmd.theme_id, t.thmd.theme_id});
+        for (const auto& t : m->themes) fdp_set_cue_theme(*m, kTheme | t.thmd.theme_id, t.thmd.theme_id);
         music_ = m;
     }
     if (!playback_) {

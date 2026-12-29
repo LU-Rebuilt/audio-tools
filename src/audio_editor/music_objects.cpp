@@ -435,6 +435,13 @@ void setLinkEnd(FmodDocument& doc, uint32_t link, uint32_t to) {
     });
 }
 
+void setLinkStart(FmodDocument& doc, uint32_t link, uint32_t from) {
+    edit(doc, "Link from " + segmentName(doc.music(), from), at(FmodPlace::Link, link), [&](FdpMusic& m) {
+        fdp_set_link_start(m, link, from);
+        return at(FmodPlace::Link, link);
+    });
+}
+
 void setLinkCondition(FmodDocument& doc, uint32_t link, const std::vector<FdpMusicCondition>& condition) {
     edit(doc, "Condition of link", at(FmodPlace::Link, link), [&](FdpMusic& m) {
         there(fdp_link(m, link)).condition = condition;

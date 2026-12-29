@@ -254,11 +254,16 @@ void musicChanges(const FevFile& was, const FevFile& is, ProjectChanges& out) {
             settings.push_back(std::move(c));
         }
     }
-    // A link's place changes too when one before it comes or goes.
+    // A link's place changes too when one before it comes or goes, and when it leaves another segment.
+    std::map<QString, bool> stays;
     std::map<std::string, std::vector<std::pair<int, std::string>>> then, now;
     for (const auto& l : b.children) {
         const auto* old = l.kind == "link" ? childOf(a, "link", l.key) : nullptr;
         if (!old) continue;
+        if (valueOf(old, "from") != valueOf(&l, "from")) {
+            stays["link " + text(old->name)] = true;
+            continue;
+        }
         then[valueOf(old, "from")].push_back({std::stoi(valueOf(old, "order")), l.key});
         now[valueOf(&l, "from")].push_back({std::stoi(valueOf(&l, "order")), l.key});
     }
@@ -271,7 +276,6 @@ void musicChanges(const FevFile& was, const FevFile& is, ProjectChanges& out) {
         return places;
     };
     const auto placeThen = order(then), placeNow = order(now);
-    std::map<QString, bool> stays;
     for (const auto& l : b.children)
         if (l.kind == "link" && placeNow.count(l.key)) stays["link " + text(l.name)] = placeThen.at(l.key) == placeNow.at(l.key);
     for (auto& s : shownChanges(settings)) {

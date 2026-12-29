@@ -4,7 +4,9 @@
 
 #include "fmod/fdp/fdp_music_edit.h"
 
+#include <QApplication>
 #include <QHelpEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPathStroker>
@@ -30,10 +32,14 @@ QString when(uint32_t flags) {
 }
 }
 
-MusicMap::MusicMap(QWidget* parent) : QWidget(parent) { setObjectName("Music map"); }
+MusicMap::MusicMap(QWidget* parent) : QWidget(parent) {
+    setObjectName("Music map");
+    setFocusPolicy(Qt::ClickFocus);
+}
 
 void MusicMap::show(const FdpMusic& m, uint32_t theme) {
     theme_ = theme;
+    drag_ = {};
     nodes_.clear();
     lines_.clear();
     const auto cells = fdp_music_layout(m);
@@ -169,9 +175,58 @@ uint32_t MusicMap::linkAt(const QPoint& at) const {
 }
 
 void MusicMap::mousePressEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton) return;
     const QPoint at = e->position().toPoint();
-    if (const uint32_t s = segmentAt(at)) emit segmentPicked(s);
-    else if (const uint32_t l = linkAt(at)) emit linkPicked(l);
+    drag_ = {};
+    drag_.from = drag_.at = at;
+    drag_.segment = segmentAt(at);
+    if (!drag_.segment) drag_.link = linkAt(at);
+    if (!drag_.link) return;
+    // The end that is nearer.
+    const auto& path = lines_[drag_.link].path;
+    drag_.start = QLineF(at, path.pointAtPercent(0)).length() < QLineF(at, path.pointAtPercent(1)).length();
+}
+
+void MusicMap::mouseMoveEvent(QMouseEvent* e) {
+    if (!(e->buttons() & Qt::LeftButton) || (!drag_.segment && !drag_.link)) return;
+    drag_.at = e->position().toPoint();
+    if (!drag_.moving && (drag_.at - drag_.from).manhattanLength() < QApplication::startDragDistance()) return;
+    drag_.moving = true;
+    drag_.left |= segmentAt(drag_.at) != drag_.segment;
+    setCursor(target() ? Qt::PointingHandCursor : Qt::CrossCursor);
+    emit dragged(drag_.at);
+    update();
+}
+
+uint32_t MusicMap::target() const {
+    const uint32_t s = segmentAt(drag_.at);
+    // Links leave only segments of this theme here; the others are drawn as what links lead to.
+    const bool elsewhere = s && nodes_.at(drag_.segment ? drag_.segment : s).elsewhere;
+    if (drag_.segment) return drag_.left && !elsewhere ? s : 0;
+    return drag_.start && elsewhere ? 0 : s;
+}
+
+void MusicMap::mouseReleaseEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton) return;
+    const Drag was = drag_;
+    const uint32_t to = was.moving ? target() : 0;
+    drag_ = {};
+    unsetCursor();
+    update();
+    if (!was.moving) {
+        if (was.segment) emit segmentPicked(was.segment);
+        else if (was.link) emit linkPicked(was.link);
+    } else if (to) {
+        if (was.segment) emit linkDrawn(was.segment, to);
+        else emit linkMoved(was.link, was.start, to);
+    }
+}
+
+void MusicMap::keyPressEvent(QKeyEvent* e) {
+    if (e->key() != Qt::Key_Escape || !drag_.moving) return QWidget::keyPressEvent(e);
+    drag_ = {};
+    unsetCursor();
+    update();
 }
 
 bool MusicMap::event(QEvent* e) {
@@ -236,6 +291,17 @@ void MusicMap::paintEvent(QPaintEvent*) {
         p.setFont(small);
         p.drawText(inside, Qt::AlignBottom | Qt::AlignLeft, p.fontMetrics().elidedText(n.detail, Qt::ElideRight, int(inside.width())));
     }
+    if (!drag_.moving) return;
+    const uint32_t to = target();
+    p.setBrush(Qt::NoBrush);
+    if (to) {
+        p.setPen(QPen(high, 2.4));
+        p.drawRoundedRect(QRectF(nodes_[to].box).adjusted(-3, -3, 3, 3), 7, 7);
+    }
+    // From the segment, or from the end of the link that stays.
+    const QPointF fixed = drag_.segment ? QRectF(nodes_[drag_.segment].box).center() : lines_[drag_.link].path.pointAtPercent(drag_.start ? 1 : 0);
+    p.setPen(QPen(high, 2, Qt::DotLine));
+    p.drawLine(fixed, drag_.at);
 }
 
 } // namespace audio_editor
