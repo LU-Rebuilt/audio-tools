@@ -70,7 +70,7 @@ protected:
 private:
     QRectF area() const;
     QPointF at(const lu::assets::FevEffectEnvelopePoint& p) const;
-    int near(const QPointF& mouse) const;
+    int pointAt(const QPointF& mouse) const;
 
     Points points_;
     int selected_ = 0;

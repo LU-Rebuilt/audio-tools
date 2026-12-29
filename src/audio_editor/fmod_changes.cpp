@@ -1,14 +1,14 @@
 #include "fmod_changes.h"
 
+#include "event_plan.h"
+
 #include "fmod/diff/fmod_diff.h"
 
 #include <QHash>
-#include <QSet>
 
 #include <algorithm>
 #include <functional>
 #include <map>
-#include <optional>
 
 namespace audio_editor {
 
@@ -21,7 +21,11 @@ QString lastPart(const QString& path) { return path.mid(path.lastIndexOf('/') + 
 QString around(const QString& path) { return path.left(std::max<qsizetype>(0, path.lastIndexOf('/'))); }
 
 // All objects of a kind, with their paths, in the order of the file.
-template <class T> struct Item { T* object; QString path; int parent = -1; };
+template <class T> struct Item {
+    T* object;
+    QString path;
+    int parent = -1;
+};
 
 struct Objects {
     std::vector<Item<FevEventGroup>> groups;
@@ -67,18 +71,40 @@ template <class A, class Key> void matchBy(Match& now, std::vector<bool>& used, 
 
 QString guid(const FevEvent& e) { return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(e.guid), sizeof e.guid).toHex()); }
 
-// An object's settings and parts in one text, without its name.
+// An object's settings and parts in one text, without its name and what follows from the rest of the event.
 QString contents(const FmodNode& n) {
     QString all;
-    for (const auto& f : n.fields) all += text(f.name) + "=" + text(f.value) + ";";
-    for (const auto& c : n.children) all += "{" + text(c.kind) + " " + text(c.name) + ":" + contents(c) + "}";
+    for (const auto& f : n.fields)
+        if (f.name != "parent effect" && f.name != "fade in length" && f.name != "fade out length" && !(n.kind == "layer" && f.name == "flags")) all += text(f.name) + "=" + text(f.value) + ";";
+    for (const auto& c : n.children) all += "{" + text(c.kind) + " " + (c.kind == "effect" ? QString() : text(c.name)) + ":" + contents(c) + "}";
     return all;
 }
 
 // Whether those that both have come in another order.
 bool reordered(const std::vector<int>& places) { return !std::is_sorted(places.begin(), places.end()); }
 
-// Layers have only their number for a name, and a parameter may have another name: gives the parts of
+// The pairs of the longest list that both have in the same order.
+std::vector<std::pair<size_t, size_t>> inCommon(const std::vector<QString>& a, const std::vector<QString>& b) {
+    std::vector<std::vector<int>> longest(a.size() + 1, std::vector<int>(b.size() + 1));
+    for (size_t i = a.size(); i-- > 0;)
+        for (size_t k = b.size(); k-- > 0;)
+            longest[i][k] = a[i] == b[k] ? longest[i + 1][k + 1] + 1 : std::max(longest[i + 1][k], longest[i][k + 1]);
+    std::vector<std::pair<size_t, size_t>> pairs;
+    for (size_t i = 0, k = 0; i < a.size() && k < b.size();) {
+        if (a[i] == b[k]) pairs.emplace_back(i++, k++);
+        else if (longest[i + 1][k] >= longest[i][k + 1]) ++i;
+        else ++k;
+    }
+    return pairs;
+}
+
+const FmodField* fieldOf(const FmodNode& n, const char* name) {
+    for (const auto& f : n.fields)
+        if (f.name == name) return &f;
+    return nullptr;
+}
+
+// Layers and effects have only their number for a name, and a parameter may have another name: gives the parts of
 // an event before the names they have now, so that each is compared with itself.
 void alignParts(FmodNode& before, const FmodNode& after, const std::string& kind, const QString& event, QList<ObjectChange>& out) {
     std::vector<FmodNode> a;
@@ -95,10 +121,20 @@ void alignParts(FmodNode& before, const FmodNode& after, const std::string& kind
                     used[k] = true;
                 }
     };
-    if (kind == "layer") {
-        // Unchanged in place, unchanged elsewhere, changed in place, then the rest in turn.
-        for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
-            if (contents(a[i]) == contents(*b[i])) { now[i] = int(i); used[i] = true; }
+    const bool numbered = kind != "parameter";
+    // Of a pair of curves, the second belongs to the first.
+    const auto second = [](const FmodNode& n) { const auto* p = fieldOf(n, "parent effect"); return p && p->value != "-1"; };
+    const auto nameOf = [&](const FmodNode& n) {
+        const auto* flags = kind == "effect" ? fieldOf(n, "flags") : nullptr;
+        const QString target = flags ? effectTarget(text(flags->value).toUInt()) : QString();
+        return target.isEmpty() ? text(n.name) : target;
+    };
+    if (numbered) {
+        // Unchanged, in the same order; unchanged elsewhere; changed in place; then the rest in turn.
+        std::vector<QString> ca, cb;
+        for (const auto& n : a) ca.push_back(contents(n));
+        for (const auto* n : b) cb.push_back(contents(*n));
+        for (const auto& [k, i] : inCommon(ca, cb)) { now[i] = int(k); used[k] = true; }
         take([](const auto& x, const auto& y) { return contents(x) == contents(y); });
         take([](const auto& x, const auto& y) { return x.key == y.key; });
     } else {
@@ -112,20 +148,20 @@ void alignParts(FmodNode& before, const FmodNode& after, const std::string& kind
     std::vector<int> order;
     for (size_t i = 0; i < b.size(); ++i) {
         if (now[i] < 0) {
-            out.append({ObjectChange::Created, what, event + " / " + what + " " + text(b[i]->name), {}, {}});
+            if (!second(*b[i])) out.append({ObjectChange::Created, what, event + " / " + what + " " + nameOf(*b[i]), {}, {}});
             list.push_back(*b[i]);
             continue;
         }
         FmodNode n = a[size_t(now[i])];
         order.push_back(now[i]);
-        if (kind != "layer" && n.name != b[i]->name)
+        if (!numbered && n.name != b[i]->name)
             out.append({ObjectChange::Renamed, what, event + " / " + what + " " + text(b[i]->name), text(n.name), text(b[i]->name)});
         n.name = b[i]->name;
         n.key = b[i]->key;
         list.push_back(std::move(n));
     }
     for (size_t k = 0; k < a.size(); ++k)
-        if (!used[k]) out.append({ObjectChange::Deleted, what, event + " / " + what + " " + text(a[k].name), {}, {}});
+        if (!used[k] && !second(a[k])) out.append({ObjectChange::Deleted, what, event + " / " + what + " " + nameOf(a[k]), {}, {}});
     if (reordered(order)) out.append({ObjectChange::Moved, what, event, {}, "another order of its " + what + "s"});
     // In their places among the others.
     std::vector<FmodNode> children;
@@ -373,6 +409,12 @@ ProjectChanges projectChanges(const FevFile& was, const FevFile& is) {
         each(one, other, "event", {}, [&](FmodNode& p, const FmodNode& q, const QString& path) {
             alignParts(p, q, "parameter", path, list);
             alignParts(p, q, "layer", path, list);
+            std::vector<FmodNode*> layers;
+            for (auto& c : p.children)
+                if (c.kind == "layer") layers.push_back(&c);
+            size_t l = 0;
+            for (const auto& c : q.children)
+                if (c.kind == "layer") alignParts(*layers.at(l++), c, "effect", path + " / layer " + text(c.name), list);
         });
         *groups[g] = std::move(one.children[0]);
     }

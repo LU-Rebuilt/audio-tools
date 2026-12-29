@@ -149,9 +149,12 @@ QList<ShownChange> shownChanges(const std::vector<lu::assets::FmodChange>& chang
         s.before = shownValue(kind, field, before);
         s.after = shownValue(kind, field, after);
         // Samples only get another number when one before them is added or deleted.
+        if (field == "parameter")
+            for (QString* v : {&s.before, &s.after})
+                if (*v == "-1") *v = "none";
         s.minor = storedNumbers().contains(field) || c.editor_only || (kind == "waveform" && field == "place in bank") ||
-                  // It follows from what is in the event.
-                  (kind == "event" && field == "type");
+                  // These follow from what is in the event, and where.
+                  (kind == "event" && field == "type") || (kind == "sound" && field.startsWith("fade ") && field.endsWith(" length"));
         if (kind == "sound" && field == "loop mode") {
             s.before = loopMode(before);
             s.after = loopMode(after);

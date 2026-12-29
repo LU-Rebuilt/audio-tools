@@ -10,7 +10,10 @@
 #include <QSet>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <stdexcept>
 
 namespace audio_editor {

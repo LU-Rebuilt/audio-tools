@@ -243,7 +243,7 @@ QPointF CurveEditor::at(const FevEffectEnvelopePoint& p) const {
     return {a.left() + p.position * a.width(), a.bottom() - p.value * a.height()};
 }
 
-int CurveEditor::near(const QPointF& mouse) const {
+int CurveEditor::pointAt(const QPointF& mouse) const {
     int best = -1;
     double least = 10;
     for (size_t i = 0; i < points_.size(); ++i)
@@ -290,7 +290,7 @@ void CurveEditor::paintEvent(QPaintEvent*) {
 }
 
 void CurveEditor::mousePressEvent(QMouseEvent* e) {
-    const int hit = near(e->position());
+    const int hit = pointAt(e->position());
     if (hit < 0) return;
     select(hit);
     if (e->button() == Qt::RightButton) remove(hit);
@@ -304,7 +304,7 @@ void CurveEditor::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void CurveEditor::mouseDoubleClickEvent(QMouseEvent* e) {
-    if (near(e->position()) >= 0) return;
+    if (pointAt(e->position()) >= 0) return;
     const QRectF a = area();
     add((e->position().x() - a.left()) / a.width(), (a.bottom() - e->position().y()) / a.height());
 }

@@ -511,7 +511,13 @@ TEST_F(Create, ListsWhatBecameOfEachObject) {
     undo();
     deleteEffect(*doc, 1, 0, 1);
     EXPECT_EQ(list().size(), 1) << list().join("\n").toStdString();
-    EXPECT_TRUE(list()[0].startsWith("deleted effect ")) << list()[0].toStdString();
+    EXPECT_EQ(list()[0], "deleted effect Root/Effects/Hum / layer 1 / effect FMOD Lowpass Simple");
+    createEffect(*doc, 1, 0, 4, 0);
+    EXPECT_TRUE(list().contains("created effect Root/Effects/Hum / layer 1 / effect Occlusion")) << list().join("\n").toStdString();
+    EXPECT_EQ(list().size(), 2);
+    undo();
+    moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 0, 1);
+    EXPECT_EQ(list(), QStringList{"moved effect Root/Effects/Hum / layer 1"});
     undo();
     // Categories.
     createCategory(*doc, 1, "Sub");
@@ -828,7 +834,9 @@ TEST(RealFmodCreate, EveryKindOfStepOnEveryProject) {
             const FevFile there = reopened(now);
             EXPECT_TRUE(fmod_diff(fmod_tree(there), fmod_tree(doc->fev())).empty());
             EXPECT_EQ(counts(there), off);
-            const auto list = said(projectChanges(doc->savedProject(), doc->fev()));
+            auto list = said(projectChanges(doc->savedProject(), doc->fev()));
+            // The layers of an event follow its first parameter.
+            if (std::string(what) == "new parameter") list.removeIf([](const QString& l) { return l.endsWith(": parameter none > new"); });
             EXPECT_EQ(list.size(), 1) << list.mid(0, 8).join("\n").toStdString();
             EXPECT_TRUE(list.value(0).startsWith(expected)) << list.value(0).toStdString();
             while (doc->undoStack().index() > before) doc->undoStack().undo();

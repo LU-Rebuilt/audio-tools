@@ -5,7 +5,6 @@
 #include "fmod/fev/fev_edit.h"
 
 #include <QFileInfo>
-#include <QHash>
 #include <QTreeWidget>
 
 #include <algorithm>
