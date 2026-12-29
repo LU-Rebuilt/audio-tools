@@ -195,7 +195,7 @@ inline FevFile project() {
     simple.layers[0].sound_instances.push_back(instance(0, FevSoundLoopMode::ONESHOT));
     g.events.push_back(simple);
 
-    // A loop with a volume curve over the distance, and an effect the program cannot play.
+    // A loop with a volume curve over the distance, and a lowpass.
     FevEvent hum = event("Hum");
     hum.event_flags = {};
     setWord(hum.threed_flags.raw, 0x04080010);

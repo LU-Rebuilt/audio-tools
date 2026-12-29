@@ -370,6 +370,7 @@ std::shared_ptr<const BankSound> FsbBanks::sound(const std::string& bank, uint32
     sound->loopStart = std::min<size_t>(h.loop_start, frames - 1);
     sound->loopEnd = std::min<size_t>(size_t(h.loop_end) + 1, frames);
     if (sound->loopEnd <= sound->loopStart) { sound->loopStart = 0; sound->loopEnd = frames; }
+    sound->mono = channels == 1;
     sound->pcm = pcm;
     const size_t bytes = pcm->samples.size() * sizeof(float);
     if (soundBytes_ + bytes > kKeepSounds) { sounds_.clear(); soundBytes_ = 0; }  // what plays stays alive by itself

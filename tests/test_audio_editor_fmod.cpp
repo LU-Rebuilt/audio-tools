@@ -140,7 +140,7 @@ TEST_F(Fmod, SimpleEventPlaysOnceWithItsCategorysVolume) {
 TEST_F(Fmod, LoopFollowsTheDistanceAndFadesOut) {
     auto p = playback(ev(1));
     EXPECT_DOUBLE_EQ(plan->farthest, 50);
-    EXPECT_TRUE(plan->notPlayed.contains("Effect: FMOD Lowpass Simple"));
+    EXPECT_TRUE(plan->notPlayed.isEmpty()) << plan->notPlayed.join("; ").toStdString();
     take(*p, 1000);
     const float near = peak(take(*p, 8000));
     EXPECT_GT(near, 0.1f);
@@ -164,13 +164,125 @@ TEST_F(Fmod, RolloffOfFmodsOwn) {
     FevEvent e = ev(0);
     e.threed_flags.mode_3d = true;
     setWord(e.threed_flags.raw, 0x00180010);
+    e.threed_pan_level = 1;
+    const double front = std::sqrt(0.5);  // each speaker's share of what comes from the front
     auto p = playback(e);
     p->setDistance(20);
-    EXPECT_NEAR(take(*p, 100)[50], 0.125f, 1e-3);
+    EXPECT_NEAR(take(*p, 100)[50], 0.125 * front, 1e-3);
+    // As if in 2D, the distance does nothing.
+    e.threed_pan_level = 0;
+    p = playback(e);
+    p->setDistance(20);
+    EXPECT_NEAR(take(*p, 100)[50], 0.25f, 1e-3);
+    e.threed_pan_level = 1;
     setWord(e.threed_flags.raw, 0x00280010);
     p = playback(e);
     p->setDistance(55);
-    EXPECT_NEAR(take(*p, 100)[50], 0.125f, 1e-3);
+    EXPECT_NEAR(take(*p, 100)[50], 0.125 * front, 1e-3);
+}
+
+TEST_F(Fmod, DirectionMovesTheSoundToASide) {
+    FevEvent e = ev(0);
+    e.category.clear();
+    setWord(e.threed_flags.raw, 0x00180010);
+    e.threed_pan_level = 1;
+    auto at = [&](double distance, double degrees) {
+        auto p = playback(e);
+        p->setDistance(distance);
+        p->setDirection(degrees);
+        std::vector<float> out(200);
+        p->render(out.data(), 100);
+        return std::pair<double, double>(out[100] / 0.5, out[101] / 0.5);
+    };
+    auto [left, right] = at(5, 90);
+    EXPECT_NEAR(left, 0, 1e-4);
+    EXPECT_NEAR(right, 1, 1e-4);
+    std::tie(left, right) = at(5, -90);
+    EXPECT_NEAR(left, 1, 1e-4);
+    EXPECT_NEAR(right, 0, 1e-4);
+    // The power stays, in front, behind and between.
+    for (double d : {0.0, 30.0, 135.0, 180.0}) {
+        std::tie(left, right) = at(5, d);
+        EXPECT_NEAR(left * left + right * right, 1, 1e-4) << d;
+    }
+    std::tie(left, right) = at(0, 90);  // where the listener is
+    EXPECT_NEAR(left, std::sqrt(0.875), 1e-4);
+    EXPECT_NEAR(right, left, 1e-6);
+    e.threed_pan_level = 0.5f;
+    std::tie(left, right) = at(5, 90);
+    EXPECT_NEAR(left, 0.5, 1e-4);
+    EXPECT_NEAR(right, 1, 1e-4);
+}
+
+TEST_F(Fmod, SpeakersAndPan) {
+    auto once = [&](const FevEvent& e, double value = 0) {
+        auto p = playback(e);
+        if (!e.parameters.empty()) p->setParameter(0, value);
+        std::vector<float> out(200);
+        p->render(out.data(), 100);
+        return std::pair<double, double>(out[100] / 0.5, out[101] / 0.5);
+    };
+    FevEvent e = event("Pan");
+    e.category.clear();
+    e.layers.push_back(layer());
+    e.layers[0].sound_instances.push_back(instance(0, FevSoundLoopMode::ONESHOT));
+    e.speaker_r = 0.5f;
+    e.speaker_c = 0.4f;
+    e.speaker_lr = e.speaker_ls = e.speaker_lfe = 1;
+    auto [left, right] = once(e);
+    EXPECT_NEAR(left, std::sqrt(1 + 0.08 + 0.25), 1e-4);
+    EXPECT_NEAR(right, std::sqrt(0.25 + 0.08), 1e-4);
+    // A pan effect takes their place.
+    e.parameters.push_back(parameter("Side", 1, 9));
+    e.layers[0].control_parameter_index = 0;
+    e.layers[0].effect_envelopes.push_back(curve(0x24, 0, {{0, 0, FevCurveShape::LINEAR}, {1, 1, FevCurveShape::LINEAR}}));
+    std::tie(left, right) = once(e, 0.75);
+    EXPECT_NEAR(left, std::sqrt(0.75), 1e-3);
+    EXPECT_NEAR(right, std::sqrt(0.25), 1e-3);
+    EXPECT_TRUE(plan->notPlayed.isEmpty()) << plan->notPlayed.join("; ").toStdString();
+}
+
+TEST_F(Fmod, OcclusionMakesQuieterAndTheLastCurveCounts) {
+    FevEvent e = ev(0);
+    e = event("Behind");
+    e.category.clear();
+    e.threed_flags = {};
+    setWord(e.threed_flags.raw, 0x04080010);
+    e.threed_flags.mode_3d = true;
+    e.parameters.push_back(parameter("(distance)", 50, 3));
+    e.layers.push_back(layer(0));
+    auto& l = e.layers[0];
+    l.sound_instances.push_back(instance(0, FevSoundLoopMode::LOOP_AND_CUTOFF));
+    const FevCurveShape straight = FevCurveShape::LINEAR;
+    l.effect_envelopes.push_back(curve(0x2004, 0, {{0, 0.9f, straight}, {1, 0.9f, straight}}));
+    l.effect_envelopes.push_back(curve(0x2004, 0, {{0, 0, straight}, {1, 1, straight}}));
+    auto p = playback(e);
+    p->setDistance(20);
+    EXPECT_NEAR(take(*p, 200)[150], 0.5 * 0.6, 1e-3);
+}
+
+TEST_F(Fmod, LowpassTakesTheHighTonesAway) {
+    FevEvent e = event("Dull");
+    e.category.clear();
+    e.event_flags = {};
+    e.parameters.push_back(parameter("Open", 1, 9));
+    e.layers.push_back(layer(0));
+    e.layers[0].sound_instances.push_back(instance(2, FevSoundLoopMode::LOOP_AND_CUTOFF));
+    auto pass = curve(0x4, 0, {{0, 0, FevCurveShape::LINEAR}, {1, 1, FevCurveShape::LINEAR}});
+    pass.name = "FMOD Lowpass Simple";
+    pass.enabled = 1;
+    e.layers[0].effect_envelopes.push_back(pass);
+    auto loud = [&](double open) {
+        auto p = playback(e);
+        p->setParameter(0, open);
+        take(*p, 1000);
+        return peak(take(*p, 4000));
+    };
+    const float all = loud(1);
+    EXPECT_TRUE(plan->notPlayed.isEmpty()) << plan->notPlayed.join("; ").toStdString();
+    EXPECT_GT(all, 0.1f);
+    EXPECT_LT(loud(0.1), all / 20);
+    EXPECT_GT(loud(0.8), loud(0.5));
 }
 
 TEST_F(Fmod, ParameterStartsAndCutsSounds) {
@@ -202,7 +314,8 @@ TEST_F(Fmod, ParameterStartsAndCutsSounds) {
 TEST_F(Fmod, ParameterMovesByItself) {
     FevEvent e = event("Time");
     e.category.clear();
-    e.parameters.push_back(parameter("Time", 2, 9, 0.5f));  // two seconds
+    e.event_flags = {};
+    e.parameters.push_back(parameter("Time", 2, 3, 0.5f));  // two seconds, once
     FevLayer l = layer(0);
     l.sound_instances.push_back(instance(1, FevSoundLoopMode::ONESHOT, 0.5f, 0.1f));
     e.layers.push_back(l);
@@ -212,16 +325,16 @@ TEST_F(Fmod, ParameterMovesByItself) {
     EXPECT_NEAR(take(*p, 1000)[600], 0.5f, 1e-4);
     take(*p, 9000);
     EXPECT_FALSE(p->playing());
-    // The same, but the event ends with the parameter.
+    // The same, but the event ends with the parameter, and its last sound.
     setWord(e.parameters[0].flags.raw, 5);
     e.parameters[0].velocity = 0.8f;
     p = playback(e);
-    take(*p, 9900);
+    take(*p, 12900);
     EXPECT_TRUE(p->playing());
-    take(*p, 400);
+    take(*p, 200);
     EXPECT_FALSE(p->playing());
     // In a loop, and waiting at a sustain point.
-    setWord(e.parameters[0].flags.raw, 3);
+    setWord(e.parameters[0].flags.raw, 9);
     e.parameters[0].velocity = 1;
     e.parameters[0].sustain_points = {0.25f};
     p = playback(e);
@@ -232,6 +345,73 @@ TEST_F(Fmod, ParameterMovesByItself) {
     take(*p, 2600);
     EXPECT_FALSE(p->state().sustained);
     EXPECT_EQ(p->state().sounds.size(), 1);
+    take(*p, 9000);
+    EXPECT_TRUE(p->state().sustained);  // around once
+}
+
+TEST_F(Fmod, OneshotEventEndsWhenNothingSounds) {
+    FevEvent e = event("Once");
+    e.category.clear();
+    e.parameters.push_back(parameter("Time", 2, 3, 0.5f));
+    FevLayer l = layer(0);
+    l.sound_instances.push_back(instance(0, FevSoundLoopMode::ONESHOT, 0, 0.1f));
+    l.sound_instances.push_back(instance(0, FevSoundLoopMode::ONESHOT, 0.75f, 0.1f));  // after 1.5 s
+    e.layers.push_back(l);
+    auto p = playback(e);
+    take(*p, 7900);
+    EXPECT_TRUE(p->playing());
+    take(*p, 300);
+    EXPECT_FALSE(p->playing());
+    // It waits for a sound that has its turn later.
+    FevFile f = project();
+    f.sound_definition_configs[0].trigger_delay_min = f.sound_definition_configs[0].trigger_delay_max = 500;
+    load(f);
+    p = playback(e);
+    EXPECT_EQ(peak(take(*p, 3900)), 0);
+    EXPECT_TRUE(p->playing());
+    EXPECT_NEAR(take(*p, 1000)[500], 0.5f, 1e-4);
+}
+
+TEST_F(Fmod, SeekSpeedLeadsToAValue) {
+    FevEvent e = event("Seek");
+    e.category.clear();
+    e.event_flags = {};
+    e.parameters.push_back(parameter("Speed", 10, 9));
+    e.parameters[0].seek_speed = 0.5f;
+    e.layers.push_back(layer(0));
+    e.layers[0].sound_instances.push_back(instance(0, FevSoundLoopMode::LOOP_AND_CUTOFF));
+    auto p = playback(e);
+    p->setParameter(0, 2);  // before it plays: at once
+    take(*p, 100);
+    EXPECT_NEAR(p->state().parameters[0], 2, 1e-6);
+    p->setParameter(0, 8);
+    take(*p, 4000);
+    EXPECT_NEAR(p->state().parameters[0], 4.5, 0.1);
+    take(*p, 8000);
+    EXPECT_NEAR(p->state().parameters[0], 8, 1e-6);
+}
+
+TEST_F(Fmod, FadesHaveTheirShapes) {
+    FevEvent e = event("Fades");
+    e.category.clear();
+    e.event_flags = {};
+    e.parameters.push_back(parameter("At", 1, 9));
+    e.layers.push_back(layer(0));
+    e.layers[0].sound_instances.push_back(instance(0, FevSoundLoopMode::LOOP_AND_CUTOFF));
+    auto& i = e.layers[0].sound_instances[0];
+    i.fade_in_length = i.fade_out_length = 0.4f;
+    auto level = [&](double at) {
+        auto p = playback(e);
+        p->setParameter(0, at);
+        return take(*p, 100)[50] / 0.5;
+    };
+    EXPECT_NEAR(level(0.1), std::sqrt(0.25), 1e-3);  // the same power
+    EXPECT_NEAR(level(0.5), 1, 1e-4);
+    EXPECT_NEAR(level(0.9), std::sqrt(0.25), 1e-3);
+    i.fade_in_type = 4;  // slow at first when it comes, fast at first when it goes
+    i.fade_out_type = 4;
+    EXPECT_GT(level(0.2), 0);
+    EXPECT_GT(std::abs(level(0.2) - level(0.8)), 0.2);
 }
 
 TEST_F(Fmod, ChanceStaysInItsRange) {
@@ -242,14 +422,30 @@ TEST_F(Fmod, ChanceStaysInItsRange) {
     FevEvent e = ev(0);
     e.category.clear();
     auto p = playback(e, [] { return 0.0; });
-    EXPECT_NEAR(take(*p, 100)[50], 0.5f, 1e-4);
+    EXPECT_NEAR(take(*p, 100)[50], 0.125f, 1e-4);
     take(*p, 15000);
     EXPECT_TRUE(p->playing());  // half the speed
     p = playback(e, [] { return 1.0; });
-    EXPECT_NEAR(take(*p, 100)[50], 0.125f, 1e-4);
+    EXPECT_NEAR(take(*p, 100)[50], 0.5f, 1e-4);
     take(*p, 4000);
     EXPECT_FALSE(p->playing());
-    EXPECT_FALSE(plan->approximated.isEmpty());
+    EXPECT_TRUE(plan->approximated.isEmpty()) << plan->approximated.join("; ").toStdString();
+    // As a range instead of an amount.
+    auto& c = f.sound_definition_configs[0];
+    c.volume_rand_method = c.pitch_rand_method = 0;
+    c.volume_random_min = 0.5f;
+    c.volume_random_max = 0.75f;
+    c.pitch_random_min = 0;
+    c.pitch_random_max = 0.25f;
+    load(f);
+    p = playback(e, [] { return 0.0; });
+    EXPECT_NEAR(take(*p, 100)[50], 0.25f, 1e-4);
+    take(*p, 7000);
+    EXPECT_TRUE(p->playing());
+    p = playback(e, [] { return 1.0; });
+    EXPECT_NEAR(take(*p, 100)[50], 0.375f, 1e-4);
+    take(*p, 4000);
+    EXPECT_FALSE(p->playing());
 }
 
 TEST_F(Fmod, PlayModesAndWeights) {
@@ -342,9 +538,9 @@ TEST_F(Fmod, PlayerTakesAnEvent) {
 
 TEST_F(Fmod, UsualSettingsAreNotListed) {
     FevEvent e = ev(0);
-    EXPECT_FALSE(planEvent(*doc, e)->notPlayed.contains("Speaker levels"));
-    e.speaker_c = 0.5f;
-    EXPECT_TRUE(planEvent(*doc, e)->notPlayed.contains("Speaker levels"));
+    EXPECT_FALSE(planEvent(*doc, e)->notPlayed.contains("Spawn intensity"));
+    e.spawn_intensity = 0.5f;
+    EXPECT_TRUE(planEvent(*doc, e)->notPlayed.contains("Spawn intensity"));
     FevEvent hum = ev(1);
     hum.layers[0].effect_envelopes.push_back(curve(0x2004, 0, {{0, 0, FevCurveShape::LINEAR}, {1, 0, FevCurveShape::LINEAR}}));
     EXPECT_EQ(planEvent(*doc, hum)->position.filter("Occlusion").size(), 0);
@@ -362,19 +558,18 @@ TEST_F(Fmod, PositionIsListedOnlyWhereItIsAudible) {
     FevEvent e = ev(1);
     e.threed_pan_level = 1;
     e.threed_doppler_factor = 1;
-    EXPECT_EQ(lines(e, "Direction"), 1);
     EXPECT_EQ(lines(e, "Doppler"), 1);
-    EXPECT_EQ(lines(e, "3D Pan Level"), 0);
     EXPECT_TRUE(planEvent(*doc, e)->notPlayed.filter("3D").isEmpty());
     e.threed_doppler_factor = 0;
     EXPECT_EQ(lines(e, "Doppler"), 0);
     e.threed_doppler_factor = 1;
-    // A pan level of 1 all along is no change; 0 all along is a 2D sound.
+    e.threed_speaker_spread = 90;
+    EXPECT_EQ(lines(e, "spread"), 1);
+    // With a pan level of 0 all along it is a 2D sound.
     e.layers[0].effect_envelopes.push_back(curve(0x404, 0, {{0, 1, FevCurveShape::LINEAR}}));
-    EXPECT_EQ(lines(e, "3D Pan Level"), 0);
+    EXPECT_EQ(lines(e, "spread"), 1);
     e.layers[0].effect_envelopes.back().points[0].value = 0;
-    EXPECT_EQ(lines(e, "3D Pan Level"), 1);
-    EXPECT_EQ(lines(e, "Direction"), 0);
+    EXPECT_EQ(lines(e, "spread"), 0);
     EXPECT_EQ(lines(e, "Doppler"), 0);
     // Occlusion that begins where the sound has ended is not heard.
     e.layers[0].sound_instances[0].length = 0.5f;
@@ -496,11 +691,15 @@ TEST_F(FmodWindow, Searches) {
 }
 
 TEST_F(FmodWindow, SaysWhatIsNotPlayed) {
+    FevFile f = project();
+    f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[1].name = "FMOD Echo";
+    put(dir.filePath("Echo.fev"), fev(f));
+    w->open(dir.filePath("Echo.fev"));
     tree()->setCurrentItem(item("Events", "Hum"));
     const QString notes = find<QLabel>("Notes")->text();
     EXPECT_TRUE(notes.contains("Not played"));
     EXPECT_FALSE(notes.contains("Position in the world"));  // its pan level and Doppler are 0
-    EXPECT_TRUE(notes.contains("FMOD Lowpass Simple")) << notes.toStdString();
+    EXPECT_TRUE(notes.contains("FMOD Echo")) << notes.toStdString();
 }
 
 TEST_F(FmodWindow, PlaysAnEventAndASample) {
@@ -510,6 +709,9 @@ TEST_F(FmodWindow, PlaysAnEventAndASample) {
     play->click();
     EXPECT_TRUE(wait([&] { return find<QLabel>("State")->text().contains("Tone"); })) << find<QLabel>("State")->text().toStdString();
     find<QSlider>("Distance")->setValue(500);
+    ASSERT_TRUE(find<QSlider>("Direction"));
+    EXPECT_EQ(find<QSlider>("Direction")->value(), 500);  // in front
+    find<QSlider>("Direction")->setValue(750);
     EXPECT_EQ(play->text(), "Stop");
     play->click();
     EXPECT_EQ(play->text(), "Stop now");  // it fades out
@@ -651,7 +853,9 @@ TEST(RealFmod, EveryEventPlays) {
                         heard |= run(p, 15);
                     }
                     if (!heard && loud && !chance && plan->volume > 0) heard |= run(p, 300);
-                    // Then as someone would try it: every parameter from end to end.
+                    // Then as someone would try it: up close, where occlusion takes nothing away,
+                    // every parameter from end to end.
+                    p.setDistance(0);
                     for (int step = 0; step <= 10 && p.playing(); ++step) {
                         for (size_t i = 0; i < plan->parameters.size(); ++i) {
                             const auto& q = plan->parameters[i];

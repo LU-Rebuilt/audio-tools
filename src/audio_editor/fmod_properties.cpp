@@ -63,7 +63,7 @@ Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
             } else if (kind == "parameter" && name == "flags") {
                 const uint32_t m = littleEndian(value);
                 p.children.append({"Primary", (m & 1) ? "yes" : "no", {}});
-                p.children.append(entry(kind, "loop mode", (m & 4) ? "Oneshot and stop event" : (m & 8) ? "Oneshot" : "Loop"));
+                p.children.append(entry(kind, "loop mode", (m & 4) ? "Oneshot and stop event" : (m & 8) ? "Loop" : "Oneshot"));
                 p.children.append(entry(kind, "key off on silence", yesNo(m & 0x40)));
             } else if (kind == "effect" && name == "flags") {
                 const uint32_t m = value.toUInt();

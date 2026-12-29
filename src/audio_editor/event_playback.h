@@ -25,6 +25,7 @@ public:
 
     void setParameter(int index, double value);  // in the parameter's own unit
     void setDistance(double distance);
+    void setDirection(double degrees);  // where a 3D event is: 0 ahead, 90 to the right
     void keyOff();     // on from a sustain point
     void stop();       // with the event's fade out
 
@@ -48,22 +49,28 @@ private:
         double wait = 0;                   // seconds: a delay, or what is left of the silence
         double volume = 1, octaves = 0;    // drawn by chance
         bool loop = false, ending = false, done = false;
-        double gain = -1;                  // of the last piece; -1: new
+        bool fresh = true;                 // without a last piece
+        double end = 1;                    // what is left of it while it is cut off
+        Sides gain;                        // of the last piece
     };
     struct Running {
         bool inside = false;
         bool spawning = false;
         double nextSpawn = 0;
         int spawned = 0;
+        double octaves = 0;  // by chance, for all its sounds
         std::vector<Voice> voices;
     };
-    struct Parameter { double x = 0, target = 0; size_t passed = 0; bool sustained = false; };
+    struct Parameter { double x = 0, target = 0; size_t passed = 0; bool sustained = false, seeking = false; };
+    struct Filter { double state[2][2] = {}; };  // of a layer: two steps for each side
 
     void piece(float* stereo, size_t frames);
     void moveParameters(double dt);
     Voice newVoice(const EventSound& s);
     const EventChoice* pick(const EventSound& s);
-    void play(Voice& v, const EventSound& s, float* stereo, size_t frames, double gain, double rate);
+    void play(Voice& v, float* stereo, size_t frames, const Sides& gain, double speed, double fineTune);
+    double valueOf(const std::vector<EventCurve>& curves, double otherwise) const;  // of the last one
+    Sides sides(const EventLayer& layer, bool mono) const;
     bool mayGoOn() const;
 
     mutable std::mutex mutex_;
@@ -75,10 +82,13 @@ private:
     std::vector<Parameter> parameters_;
     std::vector<std::vector<Running>> layers_;
     double volume_ = 1, octaves_ = 0;
-    double distance_ = 0;
+    std::vector<Filter> filters_;
+    std::vector<float> layerSound_;
+    double distance_ = 0, direction_ = 0;
     double seconds_ = 0;
     double fade_ = 1;
     bool playing_ = true, stopping_ = false, waiting_ = false;
+    bool endsWhenSilent_ = false;
 };
 
 } // namespace audio_editor

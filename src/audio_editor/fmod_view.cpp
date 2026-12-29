@@ -606,7 +606,7 @@ void FmodView::show(QTreeWidgetItem* item) {
     play_->setEnabled(shown_->sounds > 0);
     buildSliders(*shown_);
     QString notes = list("Missing", shown_->problems) + list("Not played", shown_->notPlayed) + list("Approximated", shown_->approximated) +
-                    list("Position in the world (not heard, except the volume over the distance)", shown_->position);
+                    list("Position in the world", shown_->position);
     if (shown_->nearest > 0)
         notes = QString("<p>Silent up close: its sounds start at a distance of %1.</p>").arg(shown_->nearest, 0, 'f', 1) + notes;
     if (!shown_->sounds && shown_->problems.isEmpty()) notes = "<p>There is no sound in it.</p>" + notes;
@@ -806,7 +806,7 @@ void FmodView::buildSliders(const EventPlan& plan) {
     while (sliderForm_->rowCount()) sliderForm_->removeRow(0);
     sliders_.clear();
     bool sustain = false;
-    auto add = [&](int parameter, const QString& name, double from, double to) {
+    auto add = [&](int parameter, const QString& name, double from, double to, int at = 0) {
         auto* slider = new QSlider(Qt::Horizontal);
         slider->setObjectName(name);
         slider->setRange(0, kSteps);
@@ -818,16 +818,22 @@ void FmodView::buildSliders(const EventPlan& plan) {
         sliderForm_->addRow(name, row);
         sliders_.push_back({parameter, slider, text});
         auto show = [=](int v) { text->setText(QString::number(from + (to - from) * v / kSteps, 'f', 2)); };
-        show(0);
+        slider->setValue(at);
+        show(at);
         connect(slider, &QSlider::valueChanged, this, [=, this](int v) {
             show(v);
             const double value = from + (to - from) * v / kSteps;
             if (!playback_) return;
-            if (parameter < 0) playback_->setDistance(value);
+            if (parameter == kDirection) playback_->setDirection(value);
+            else if (parameter == kDistance) playback_->setDistance(value);
             else playback_->setParameter(parameter, value);
         });
     };
-    if (plan.farthest > 0) add(-1, "Distance", 0, plan.farthest);
+    if (plan.farthest > 0) add(kDistance, "Distance", 0, plan.farthest);
+    if (plan.inSpace) {
+        add(kDirection, "Direction", -180, 180, kSteps / 2);
+        sliders_.back().slider->setToolTip("In degrees: 0 in front of the listener, 90 to the right, -90 to the left");
+    }
     for (size_t i = 0; i < plan.parameters.size(); ++i) {
         const auto& p = plan.parameters[i];
         if (!p.distance) add(int(i), p.name, p.minimum, p.maximum);
@@ -839,7 +845,9 @@ void FmodView::buildSliders(const EventPlan& plan) {
 void FmodView::setParameters() {
     for (const auto& s : sliders_) {
         const double share = double(s.slider->value()) / kSteps;
-        if (s.parameter < 0) {
+        if (s.parameter == kDirection) {
+            playback_->setDirection(share * 360 - 180);
+        } else if (s.parameter == kDistance) {
             playback_->setDistance(share * shown_->farthest);
         } else {
             const auto& p = shown_->parameters[size_t(s.parameter)];

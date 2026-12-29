@@ -76,7 +76,7 @@ struct Builder {
                 o.event->event_flags.oneshot = word(o.event->event_flags.raw) & 0x80000;
                 for (auto& p : o.event->parameters) {
                     const uint32_t w = word(p.flags.raw);
-                    p.flags.loop = w & 2; p.flags.oneshot_and_stop_event = w & 4; p.flags.oneshot = w & 8;
+                    p.flags.oneshot = w & 2; p.flags.oneshot_and_stop_event = w & 4; p.flags.loop = w & 8;
                     p.flags.keyoff_on_silence = w & 0x40;
                 }
             }
@@ -148,7 +148,7 @@ QList<Setting> build() {
     b.value("parameter", "maximum", "Maximum", Unit::Text, -kFar, kFar, parameter, &P::maximum_value);
     b.value("parameter", "velocity", "Velocity", Unit::Text, -kFar, kFar, parameter, &P::velocity);
     b.value("parameter", "seek speed", "Seek speed", Unit::Text, 0, kFar, parameter, &P::seek_speed);
-    b.bits("parameter", "loop mode", "Loop mode", 0xE, {{"Loop", 2}, {"Oneshot and stop event", 4}, {"Oneshot", 8}}, parameterFlags).bitsOf = "flags";
+    b.bits("parameter", "loop mode", "Loop mode", 0xE, {{"Oneshot", 2}, {"Oneshot and stop event", 4}, {"Loop", 8}}, parameterFlags).bitsOf = "flags";
     b.bits("parameter", "key off on silence", "Key off on silence", 0x40, yesNo(0x40), parameterFlags).bitsOf = "flags";
 
     b.value("layer", "priority", "Priority", Unit::Text, -1, 256, layer, &FevLayer::priority);

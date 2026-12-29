@@ -104,7 +104,8 @@ private:
     QList<FmodPlace> places() const;
 
     struct Sample { std::string bank; uint32_t index; uint32_t ms; int definition = -1, waveform = -1; };
-    struct Slider { int parameter; QSlider* slider; QLabel* text; };  // parameter -1: the distance
+    struct Slider { int parameter; QSlider* slider; QLabel* text; };  // of a parameter, or one of these
+    static constexpr int kDistance = -1, kDirection = -2;
 
     FmodDocument& doc_;
     lu::assets::FmodNode root_;

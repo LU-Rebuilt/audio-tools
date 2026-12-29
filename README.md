@@ -227,18 +227,19 @@ New objects have the settings that FMOD Designer gives them. What points to an o
 
 **Saving.** Only files that changed are written: the `.fev`, and each bank with a new sound. A list shows them first with every change: what was created, deleted, renamed and moved, then settings and sounds. What only follows from those is in closed parts of the list. It warns when the files are in a game folder. The first time a file is overwritten, the old one stays beside it as `NAME.before-edits.fev` or `.fsb`. The program writes everything beside the old files, reads it back and compares it, and only then puts it in their place; if anything fails, the old files stay. Encrypted banks stay encrypted. A project you did not edit saves byte for byte. In another folder, Save as writes the banks that did not change only if you ask for it. A write-protected file is not overwritten: a client's files often are.
 
-**What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves; the volume over the distance.
+**What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves, pan, FMOD's simple lowpass and the speaker levels; the volume and direction of 3D events. Two sliders set where the event is.
+
+How these work was measured: test projects and a sample of LU's own events were played by the game's version of FMOD, and level, pitch and timing compared with this program. Stereo speakers are assumed.
 
 **What it does not.** One event plays at a time, so limits on how many may play at once have no effect. Anything else that is missing or simplified is listed for each event, under "Not played", "Approximated" and "Position in the world". The main ones:
-- Effects such as filters, echo and reverb; pan, speaker levels and spawn intensity.
+- Effects other than the simple lowpass, such as echo and reverb; spawn intensity.
 - Sounds that the game supplies itself, and oscillators.
 - Interactive music plays one segment at a time, without links, transitions and themes.
-- Where the file does not say how FMOD's player does something, the program makes its own choice, for example for how chance is spread. "Approximated" names it.
 
-**Position in the world.** A 3D event comes from the middle, and only its volume follows the distance. What else its place would do has a list of its own, with only what the event's settings can make audible:
-- Direction, and how much of it is heard (3D Pan Level), the sound cone and scattered positions.
+**Position in the world.** What the place of a 3D event does beyond distance and direction has a list of its own, with only what the event's settings can make audible:
+- The sound cone, scattered positions and the speaker spread.
 - Doppler, which needs the event or the listener to move. Only the game does that.
-- Occlusion. Most of LU's 3D events muffle themselves with a curve over the distance. The game can add more while it runs, to any 3D event; a file does not say when.
+- Occlusion. Most of LU's 3D events have a curve for it over the distance, and it makes them quieter here. FMOD can muffle them instead, if the game switches that on; a file does not say so.
 
 Some events are silent up close, because their first sound starts further away. The window says from which distance.
 

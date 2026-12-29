@@ -79,34 +79,25 @@ bool findCategory(const FevEventCategory& c, const QStringList& path, qsizetype 
     return false;
 }
 
-constexpr uint32_t kSpread = 0x100, kPanLevel = 0x400, kOcclusion = 0x2000;
+constexpr uint32_t kPan = 0x20, kSpread = 0x100, kPanLevel = 0x400, kOcclusion = 0x2000;
 
-// What the place of a 3D event would do to the sounds of a layer, as far as its settings say.
-void addPosition(const FevEvent& ev, const FevLayer& source, const EventLayer& layer, const std::vector<const FevEffectEnvelope*>& effects,
-                 EventPlan& plan) {
+// What the place of a 3D event would do to the sounds of a layer that is not heard here.
+void addPosition(const FevEvent& ev, const FevLayer& source, const EventLayer& layer, EventPlan& plan) {
     // 1: fully in 3D, 0: as if it were 2D, without direction and Doppler.
-    double most = ev.threed_pan_level;
+    double most = layer.panLevel.empty() ? double(ev.threed_pan_level) : 0;
     bool spread = ev.threed_speaker_spread != 0;
-    for (const auto* e : effects) {
-        const auto range = heardRange(*e, source, layer);
+    for (const auto& e : source.effect_envelopes) {
+        if ((e.envelope_flags & 1) || e.points.empty() || !(e.envelope_flags & (kSpread | kPanLevel | kOcclusion))) continue;
+        const auto range = heardRange(e, source, layer);
         if (!range) continue;
-        const auto [low, high] = *range;
-        const QString on = e->control_parameter_index >= 0 && size_t(e->control_parameter_index) < plan.parameters.size()
-                               ? plan.parameters[size_t(e->control_parameter_index)].name : QString("a parameter it does not have");
-        const QString values = low == high ? QString("%1 all along").arg(low, 0, 'g', 2)
-                                           : QString("%1 to %2, by %3").arg(low, 0, 'g', 2).arg(high, 0, 'g', 2).arg(on);
-        if (e->envelope_flags & kPanLevel) {
-            most = high;
-            if (low < 1) once(plan.position, "3D Pan Level: how much of the direction is heard, " + values + ".");
-        } else if (e->envelope_flags & kSpread) {
-            spread |= high != 0;
-        } else if (e->parent_envelope_index < 0 && high > 0) {
-            // The second curve, below the first, is for the reverb.
-            once(plan.position, "Occlusion: how muffled it is, " + values + ". The game can add more while it runs.");
-        }
+        const double high = range->second;
+        if (e.envelope_flags & kPanLevel) most = std::max(most, high);
+        else if (e.envelope_flags & kSpread) spread |= high != 0;
+        // The second curve, below the first, is for the reverb.
+        else if (e.parent_envelope_index < 0 && high > 0)
+            once(plan.position, "Occlusion: makes the sound quieter here. If the game has FMOD's filter for it switched on, it muffles the sound instead.");
     }
     if (most <= 0) return;
-    once(plan.position, "Direction: it comes from the middle.");
     if (spread) once(plan.position, "3D Speaker spread.");
     if (ev.threed_doppler_factor > 0) once(plan.position, "Doppler: the pitch changes only while the game moves the event or the listener.");
 }
@@ -124,22 +115,29 @@ void addDefinition(FmodDocument& doc, const FevSoundInstance& instance, EventSou
         const auto& c = fev.sound_definition_configs[d.config_index];
         s.volume *= c.volume;
         s.octaves += double(c.pitch) * kOctaves;
-        s.volumeRandom = std::clamp<double>(c.volume_randomization, 0, 1);
-        // 0 is what files without the setting have, not "down to silence".
-        if (c.volume_rand_method == 0 && c.volume_randomization == 0) s.volumeRandom = 1;
-        s.octavesRandom = std::abs(double(c.pitch_randomization)) * kOctaves;
-        if (s.volumeRandom < 1 || s.octavesRandom > 0)
-            once(plan.approximated, "Chance: volume (down to the lowest) and pitch (up or down) are spread evenly.");
+        // Method 1 is an amount: the lowest volume, and a pitch up or down. Method 0 is a range.
+        // Files from before there were methods have only the amount.
+        if (c.volume_rand_method == 1 || c.volume_random_max <= 0) s.volumeLow = c.volume_randomization > 0 ? std::min<double>(c.volume_randomization, 1) : 1;
+        else { s.volumeLow = c.volume_random_min; s.volumeHigh = c.volume_random_max; }
+        if (c.pitch_rand_method == 1 || c.pitch_random_min >= c.pitch_random_max) {
+            s.octavesHigh = std::abs(double(c.pitch_randomization)) * kOctaves;
+            s.octavesLow = -s.octavesHigh;
+        } else {
+            s.octavesLow = double(c.pitch_random_min) * kOctaves;
+            s.octavesHigh = double(c.pitch_random_max) * kOctaves;
+        }
+        if (c.volume_rand_method > 1 || c.pitch_rand_method > 1) once(plan.approximated, "Chance: a method this program does not know, taken as a range.");
+        using When = EventSound::PitchChance;
+        s.pitchChance = c.pitch_randomization_behavior == FevPitchRandomizationBehavior::RANDOMIZE_WHEN_EVENT_STARTS ? When::EventStart
+                        : c.pitch_randomization_behavior == FevPitchRandomizationBehavior::RANDOMIZE_WHEN_TRIGGERED_BY_PARAMETER ? When::WhenTriggered : When::EverySound;
         s.delayMin = c.trigger_delay_min / 1000.0;
         s.delayMax = std::max<double>(c.trigger_delay_max / 1000.0, s.delayMin);
-        if (c.spawn_time_max > 0) {
+        s.spawnVoices = std::max<int>(int(c.maximum_spawned_sounds), 1);
+        // Only sounds that play once are spawned: a loop is one sound that goes on.
+        if (c.spawn_time_max > 0 && !s.loop) {
             s.spawnMin = c.spawn_time_min / 1000.0;
-            s.spawnMax = std::max(c.spawn_time_max / 1000.0, 0.01);
-            s.spawnVoices = std::max<int>(int(c.maximum_spawned_sounds), 1);
+            s.spawnMax = std::max(c.spawn_time_max / 1000.0, 0.001);
             s.spawnCount = c.spawn_count;
-            once(plan.approximated, "Spawning: a new sound after a time between the two spawn times, if fewer than the most are playing.");
-        } else if (c.maximum_spawned_sounds > 1) {
-            once(plan.approximated, "Spawning: several sounds at once without a spawn time play one after the other.");
         }
         if (c.threed_position_randomization != 0) once(plan.position, kScattered);
         if (const auto mode = doc.playMode(c)) {
@@ -159,13 +157,9 @@ void addDefinition(FmodDocument& doc, const FevSoundInstance& instance, EventSou
             once(plan.notPlayed, "Oscillator in " + s.name);
         } else if (w.type == FevWaveformType::PROGRAMMER) {
             once(plan.notPlayed, "Programmer sound in " + s.name + ": the game supplies it");
-        } else if (s.loop) {
-            once(plan.approximated, "\"Don't play\" in a loop is a second of silence.");
         }
         s.choices.push_back(std::move(choice));
     }
-    if (s.loop && s.spawnMax == 0 && s.choices.size() > 1)
-        once(plan.approximated, "A loop with several sounds picks a new one every round.");
 }
 
 } // namespace
@@ -222,8 +216,9 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
     plan.octaves = double(ev.pitch) * kOctaves;
     plan.volumeRandom = std::clamp<double>(ev.volume_randomization, 0, 1);
     plan.octavesRandom = std::abs(double(ev.pitch_randomization)) * kOctaves;
-    if (plan.volumeRandom > 0 || plan.octavesRandom > 0)
-        once(plan.approximated, "Chance: volume (down to the lowest) and pitch (up or down) are spread evenly.");
+    // In whole semitones or tones, as the project says; octaves have no steps.
+    const uint32_t units = word(ev.event_flags.raw);
+    plan.octavesStep = (units & 0x40000000) ? 1.0 / 12 : (units & 0x80000000) ? 1.0 / 6 : 0;
     plan.fadeIn = ev.fade_in_time / 1000.0;
     plan.fadeOut = ev.fade_out_time / 1000.0;
     plan.oneshot = ev.event_flags.oneshot;
@@ -252,18 +247,19 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
         if (p.name == "(listener angle)" || p.name == "(event angle)")
             once(plan.approximated, "The parameter " + q.name + " is set by hand instead of by the listener.");
         const uint32_t f = word(p.flags.raw);
-        q.atEnd = (f & 4) ? EventParameter::AtEnd::StopEvent : (f & 8) ? EventParameter::AtEnd::Stay : EventParameter::AtEnd::Loop;
+        q.atEnd = (f & 4) ? EventParameter::AtEnd::StopEvent : (f & 8) ? EventParameter::AtEnd::Loop : EventParameter::AtEnd::Stay;
         if ((f & 1) && primary < 0) primary = int(plan.parameters.size());
         for (float v : p.sustain_points) q.sustain.push_back(v);
         std::sort(q.sustain.begin(), q.sustain.end());
         if (f & 0x40) once(plan.notPlayed, "Key off on silence");
-        if (q.seek > 0) once(plan.approximated, "Seek speed: a share of the parameter's range each second.");
         if (q.distance) plan.farthest = std::max(plan.farthest, q.maximum);
         plan.parameters.push_back(std::move(q));
     }
 
     const uint32_t mode = word(ev.threed_flags.raw);
     if (mode & 0x10) {
+        plan.inSpace = true;
+        plan.panLevel = std::clamp<double>(ev.threed_pan_level, 0, 1);
         plan.minDistance = ev.threed_min_distance;
         plan.maxDistance = ev.threed_max_distance;
         // A custom rolloff is a volume curve on the parameter "(distance)".
@@ -275,12 +271,15 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
             once(plan.position, "Sound cone: quieter when it faces away from the listener.");
         if (ev.threed_position_randomization) once(plan.position, kScattered);
         if (mode & 0x00040000) once(plan.approximated, "Head relative: the distance counts from the listener either way.");
-    } else {
-        // Left and right at full and the others off is what a 2D event starts with.
-        const float others[] = {ev.speaker_c, ev.speaker_lfe, ev.speaker_lr, ev.speaker_rr, ev.speaker_ls, ev.speaker_rs};
-        if (ev.speaker_l != 1 || ev.speaker_r != 1 || std::any_of(std::begin(others), std::end(others), [](float v) { return v != 0; }))
-            once(plan.notPlayed, "Speaker levels");
     }
+    // Two speakers get the levels of all together: the middle and the rear ones at their share
+    // of the power, the sides and the low one not at all. An event in 3D uses them for its 2D share.
+    auto side = [&](double front, double rear) {
+        const double c = ev.speaker_c;
+        return std::sqrt(front * front + c * c / 2 + rear * rear / 4);
+    };
+    plan.left = side(ev.speaker_l, ev.speaker_lr);
+    plan.right = side(ev.speaker_r, ev.speaker_rr);
     if (ev.reverb_wet_level != 0 || ev.reverb_dry_level != 0) once(plan.notPlayed, "Reverb level");
     if (ev.spawn_intensity != 1 || ev.spawn_intensity_randomization != 0) once(plan.notPlayed, "Spawn intensity");
     if (ev.auto_distance_filtering) once(plan.notPlayed, "Distance filtering");
@@ -294,27 +293,37 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
         if (off && !l.sound_instances.empty()) once(plan.notPlayed, "A layer that is switched off");
         // Effects work on the layer's own sounds: without any they change nothing.
         if (off || l.sound_instances.empty()) continue;
-        std::vector<const FevEffectEnvelope*> spatial;
         for (const auto& e : l.effect_envelopes) {
             if ((e.envelope_flags & 1) || e.points.empty()) continue;  // muted
-            const bool volume = e.envelope_flags & 0x8, pitch = e.envelope_flags & 0x10;
-            if (!volume && !pitch) {
-                if (e.envelope_flags & (kSpread | kPanLevel | kOcclusion)) {
-                    spatial.push_back(&e);
-                    continue;
-                }
+            std::vector<EventCurve>* target = nullptr;
+            if (e.envelope_flags & 0x8) target = &layer.volume;
+            else if (e.envelope_flags & 0x10) target = &layer.pitch;
+            else if (e.envelope_flags & kPan) target = &layer.pan;
+            else if (e.name == "FMOD Lowpass Simple" && e.dsp_effect_index == 0) {
+                target = &layer.lowpass;
+                layer.lowpassByOctaves = e.enabled == 1;
+            } else if (e.envelope_flags & kPanLevel) {
+                if (!plan.inSpace) continue;
+                target = &layer.panLevel;
+            } else if (e.envelope_flags & kOcclusion) {
+                // The second curve is for the reverb.
+                if (!plan.inSpace || e.parent_envelope_index >= 0) continue;
+                target = &layer.occlusion;
+            } else if (e.envelope_flags & kSpread) {
+                continue;  // addPosition()
+            } else {
                 once(plan.notPlayed, "Effect: " + effectName(l, e));
                 continue;
             }
             if (e.control_parameter_index < 0 || e.control_parameter_index >= count) {
-                once(plan.notPlayed, QString(volume ? "Volume" : "Pitch") + " curve without a parameter");
+                once(plan.notPlayed, effectName(l, e) + " curve without a parameter");
                 continue;
             }
             EventCurve c{e.control_parameter_index, e.points};
             std::stable_sort(c.points.begin(), c.points.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
-            (volume ? layer.volume : layer.pitch).push_back(std::move(c));
+            target->push_back(std::move(c));
         }
-        if (mode & 0x10) addPosition(ev, l, layer, spatial, plan);
+        if (plan.inSpace) addPosition(ev, l, layer, plan);
         for (const auto& i : l.sound_instances) {
             EventSound s;
             s.from = i.start_position;
@@ -322,6 +331,11 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
             const uint32_t loop = uint32_t(i.loop_mode) & 0xff;
             s.loop = loop != 1;
             s.cutOff = loop == 0;
+            // The project notes how far the sounds of a layer lie over each other.
+            s.fadeInEnd = s.from + (simple ? 0 : std::max<double>(i.fade_in_length, 0) * i.length);
+            s.fadeOutStart = s.to - (simple ? 0 : std::max<double>(i.fade_out_length, 0) * i.length);
+            s.fadeInType = i.fade_in_type;
+            s.fadeOutType = i.fade_out_type;
             s.volume = i.volume;
             if (i.loop_count >= 0 && s.loop) once(plan.notPlayed, "Loop count: the loop goes on");
             if (i.start_mode == FevSoundStartMode::WAIT_FOR_PREVIOUS) once(plan.notPlayed, "Start mode \"wait for previous\": it starts at once");
@@ -329,20 +343,10 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
                 s.pitchParameter = (uint32_t(i.loop_mode) & 0x200) ? layer.parameter : primary;
                 s.pitchReference = i.autopitch_reference;
                 s.pitchAtZero = i.autopitch_at_min;
-                once(plan.approximated, "Autopitch: the speed follows the parameter in a straight line, 1 at the reference.");
             }
+            s.fineTune = i.fine_tune;
             addDefinition(doc, i, s, plan, sounds);
             layer.sounds.push_back(std::move(s));
-        }
-        for (auto& s : layer.sounds) {
-            s.fadeInEnd = s.from;
-            s.fadeOutStart = s.to;
-            for (const auto& o : layer.sounds) {
-                if (o.from < s.from && s.from < o.to && o.to < s.to) s.fadeInEnd = std::max(s.fadeInEnd, o.to);
-                if (s.from < o.from && o.from < s.to && s.to < o.to) s.fadeOutStart = std::min(s.fadeOutStart, o.from);
-            }
-            if (s.fadeInEnd > s.from || s.fadeOutStart < s.to)
-                once(plan.approximated, "Overlapping sounds of a layer fade into each other in a straight line.");
         }
         plan.layers.push_back(std::move(layer));
     }
