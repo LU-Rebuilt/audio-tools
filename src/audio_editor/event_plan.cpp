@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <optional>
 
 namespace audio_editor {
@@ -188,7 +187,15 @@ double EventCurve::at(double x) const {
         const auto &a = points[i - 1], &b = points[i];
         if (x >= b.position) continue;
         double t = (x - a.position) / (double(b.position) - a.position);
-        if (a.curve_shape == FevCurveShape::FLAT_ENDED) t = (1 - std::cos(t * std::numbers::pi)) / 2;
+        // The shape stored with a point is that of the piece before it. These are the client's formulas.
+        switch (b.curve_shape) {
+            case FevCurveShape::FLAT_ENDED: t = t * t * (3 - 2 * t); break;
+            case FevCurveShape::FLAT_MIDDLE: t = 0.5 + 4 * std::pow(t - 0.5, 3); break;
+            case FevCurveShape::LOG:  // steep at the higher end, whichever that is
+                t = b.value >= a.value ? (std::pow(1025, t) - 1) / 1024 : 1 - (std::pow(1025, 1 - t) - 1) / 1024;
+                break;
+            default: break;
+        }
         return a.value + (double(b.value) - a.value) * t;
     }
     return points.back().value;
@@ -305,12 +312,6 @@ std::shared_ptr<const EventPlan> planEvent(FmodDocument& doc, const FevEvent& ev
             }
             EventCurve c{e.control_parameter_index, e.points};
             std::stable_sort(c.points.begin(), c.points.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
-            for (size_t i = 0; i + 1 < c.points.size(); ++i)
-                if (c.points[i].curve_shape != FevCurveShape::LINEAR && c.points[i].value != c.points[i + 1].value)
-                    once(plan.approximated, c.points[i].curve_shape == FevCurveShape::FLAT_ENDED
-                                                ? "Curves: \"flat ended\" is drawn as half a cosine wave between two points."
-                                                : "Curves: the shapes \"log\" and \"flat middle\" are drawn as straight lines.");
-            if (pitch) once(plan.approximated, "Pitch curves: 0 to 1 is taken as four octaves down to four octaves up.");
             (volume ? layer.volume : layer.pitch).push_back(std::move(c));
         }
         if (mode & 0x10) addPosition(ev, l, layer, spatial, plan);

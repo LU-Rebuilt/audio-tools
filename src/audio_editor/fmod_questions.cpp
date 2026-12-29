@@ -215,7 +215,7 @@ void CurveEditor::select(int point) {
 void CurveEditor::add(double position, double value) {
     const auto after = std::find_if(points_.begin(), points_.end(), [&](const auto& p) { return p.position > position; });
     // It goes on in the shape of the piece it divides.
-    const auto shape = after == points_.begin() ? FevCurveShape::FLAT_ENDED : (after - 1)->curve_shape;
+    const auto shape = points_.empty() ? FevCurveShape::FLAT_ENDED : after == points_.end() ? points_.back().curve_shape : after->curve_shape;
     const auto at = points_.insert(after, {float(std::clamp(position, 0.0, 1.0)), float(std::clamp(value, 0.0, 1.0)), shape});
     select(int(at - points_.begin()));
     emit edited();
@@ -320,7 +320,7 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
     curve->setPoints(q.points);
     auto* table = new QTableWidget(0, 3);
     table->setObjectName("Points");
-    table->setHorizontalHeaderLabels({"Position", q.value, "Shape up to the next"});
+    table->setHorizontalHeaderLabels({"Position", q.value, "Shape from the one before"});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     auto fill = [&] {
@@ -346,6 +346,7 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
                 }
                 auto* shape = new QComboBox;
                 for (const auto& s : shapes()) shape->addItem(s.first);
+                shape->setEnabled(row > 0);  // nothing comes before the first
                 QObject::connect(shape, &QComboBox::activated, table, [=](int i) {
                     auto points = curve->points();
                     points.at(size_t(row)).curve_shape = shapes()[i].second;

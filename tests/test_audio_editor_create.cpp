@@ -747,6 +747,24 @@ TEST_F(CreateWindow, EncodesOnlyWhereItHelps) {
     EXPECT_TRUE(errors.isEmpty()) << errors.join("; ").toStdString();
 }
 
+// The shape of a piece is stored with the point at its end.
+TEST(CurveEditor, ShapesAsInTheClient) {
+    auto at = [](FevCurveShape first, FevCurveShape second, float from, float to, double x) {
+        return EventCurve{0, {{0, from, first}, {1, to, second}}}.at(x);
+    };
+    using enum FevCurveShape;
+    const struct { FevCurveShape shape; double quarter, half, threeQuarters; } known[] = {
+        {LINEAR, 0.25, 0.5, 0.75}, {FLAT_ENDED, 0.15625, 0.5, 0.84375}, {LOG, 0.004549, 0.030289, 0.175925}, {FLAT_MIDDLE, 0.4375, 0.5, 0.5625}};
+    for (const auto& k : known)
+        for (auto other : {LINEAR, LOG}) {  // that of the first point has no effect
+            EXPECT_NEAR(at(other, k.shape, 0, 1, 0.25), k.quarter, 1e-5);
+            EXPECT_NEAR(at(other, k.shape, 0, 1, 0.5), k.half, 1e-5);
+            EXPECT_NEAR(at(other, k.shape, 0, 1, 0.75), k.threeQuarters, 1e-5);
+            EXPECT_NEAR(at(other, k.shape, 1, 0, 0.75), k.quarter, 1e-5);  // falling: the mirror image
+            EXPECT_NEAR(at(other, k.shape, 0.5f, 0.5f, 0.3), 0.5, 1e-6);
+        }
+}
+
 TEST(CurveEditor, PointsStayInOrder) {
     CurveEditor c;
     int edits = 0;
@@ -754,7 +772,7 @@ TEST(CurveEditor, PointsStayInOrder) {
     c.setPoints({{0, 1, FevCurveShape::LINEAR}, {1, 0, FevCurveShape::FLAT_ENDED}});
     c.add(0.5, 0.25);
     EXPECT_EQ(c.selected(), 1);
-    EXPECT_EQ(c.points()[1].curve_shape, FevCurveShape::LINEAR);
+    EXPECT_EQ(c.points()[1].curve_shape, FevCurveShape::FLAT_ENDED);  // that of the piece it divides
     c.move(1, 2, -1);  // not past the next one
     EXPECT_EQ(c.points()[1].position, 1);
     EXPECT_EQ(c.points()[1].value, 0);

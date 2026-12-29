@@ -233,7 +233,7 @@ New objects have the settings that FMOD Designer gives them. What points to an o
 - Effects such as filters, echo and reverb; pan, speaker levels and spawn intensity.
 - Sounds that the game supplies itself, and oscillators.
 - Interactive music plays one segment at a time, without links, transitions and themes.
-- Where the file does not say how FMOD's player does something, the program makes its own choice, for example for the exact form of some curves and how chance is spread. "Approximated" names it.
+- Where the file does not say how FMOD's player does something, the program makes its own choice, for example for how chance is spread. "Approximated" names it.
 
 **Position in the world.** A 3D event comes from the middle, and only its volume follows the distance. What else its place would do has a list of its own, with only what the event's settings can make audible:
 - Direction, and how much of it is heard (3D Pan Level), the sound cone and scattered positions.
