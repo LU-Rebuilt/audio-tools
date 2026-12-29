@@ -362,6 +362,7 @@ FmodView::FmodView(std::unique_ptr<FmodDocument> document, Services& services)
     askEncoding = [this](const QString& file, const QString& bank, MpegSettings& s) { return audio_editor::askEncoding(this, file, bank, s); };
     askBank = [this](BankQuestion& b) { return audio_editor::askBank(this, b); };
     askAddition = [this](const SoundAddition& a, QString& definition) { return audio_editor::askAddition(this, a, definition); };
+    askCheck = [this](const GameCheck& c, bool saving) { return audio_editor::askCheck(this, c, saving); };
     askReview = [this](const QString& to, bool& all) { return audio_editor::askReview(this, doc_, to, all); };
 
     // Not at once: an edit can come from an editor in the list that is about to be filled again.
@@ -764,8 +765,12 @@ void FmodView::markFiles() {
 bool FmodView::confirmSave(const QString& path) {
     allBanks_ = false;
     // Nothing to write, as when the last change was the first one backwards.
-    return doc_.filesToSave(path).isEmpty() || askReview(path, allBanks_);
+    if (doc_.filesToSave(path).isEmpty()) return true;
+    const auto found = gameCheck(doc_.fev(), path);
+    return (found.problems.isEmpty() || askCheck(found, true)) && askReview(path, allBanks_);
 }
+
+void FmodView::check() { askCheck(gameCheck(doc_.fev(), doc_.path()), false); }
 
 void FmodView::save(const QString& path) {
     stop();

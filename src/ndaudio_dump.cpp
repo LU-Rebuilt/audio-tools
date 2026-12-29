@@ -29,6 +29,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "fmod/fev/fev_game_check.h"
 #include "fmod/fev/fev_reader.h"
 #include "netdevil/audio/ndaudio/ndaudio_reader.h"
 #include "netdevil/audio/ndaudio/ndaudio_writer.h"
@@ -249,18 +250,10 @@ struct FevIndex {
     size_t files = 0;
 };
 
-std::string guid_text(const uint8_t g[16]) {
-    char b[40];
-    std::snprintf(b, sizeof b, "{%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
-                  g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13],
-                  g[14], g[15]);
-    return b;
-}
-
 void index_groups(FevIndex& ix, const std::vector<FevEventGroup>& groups, const std::string& prefix) {
     for (const auto& g : groups) {
         std::string path = prefix + "/" + g.name;
-        for (const auto& e : g.events) ix.event_by_guid.emplace(guid_text(e.guid), path + "/" + e.name);
+        for (const auto& e : g.events) ix.event_by_guid.emplace(fev_guid_text(e.guid), path + "/" + e.name);
         index_groups(ix, g.subgroups, path);
     }
 }

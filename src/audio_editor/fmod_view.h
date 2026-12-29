@@ -6,6 +6,7 @@
 #include "fmod_document.h"
 #include "fmod_properties.h"
 #include "fmod_questions.h"
+#include "game_check.h"
 
 #include "fmod/diff/fmod_diff.h"
 
@@ -42,6 +43,8 @@ public:
 
     bool confirmSave(const QString& path) override;
     void save(const QString& path) override;
+    bool canCheck() const override { return true; }
+    void check() override;
 
     QTreeWidget* tree() const { return tree_; }
     MusicMap* map() const { return map_; }
@@ -54,6 +57,7 @@ public:
     std::function<QString(const QString& name)> askExport;      // where to write one
     std::function<bool(const SoundSwap&)> askSwap;
     std::function<bool(const QString& to, bool& allBanks)> askReview;
+    std::function<bool(const GameCheck&, bool saving)> askCheck;  // what the game would trip over
     std::function<std::optional<QString>(const QString& title, const QString& label, const QString& now, const QString& note)> askName;
     std::function<int(const QString& title, const QString& label, const QStringList& list, int now)> askChoice;
     std::function<bool(const QString& title, const QString& text, const QStringList& list, const QString& button)> askWarning;
@@ -99,6 +103,9 @@ private:
     void editCurve(const FmodPlace& place, int effect);
     QList<int> selectedEvents() const;
     void chooseCategory(const QList<int>& events);
+    // Whether there is a category that events can be in; offers to create one.
+    bool needCategory();
+    void removeCategory(int category);
     void editUserProperties(const FmodPlace& place);
     void addSound(const std::string& bank);
     void addBank();

@@ -69,6 +69,7 @@ private:
     bool soundsByHand_ = false;
     QList<QAction*> needDocument_;
     QAction* undo_ = nullptr;
+    QAction* check_ = nullptr;
     QAction* redo_ = nullptr;
     QAction* autoSounds_ = nullptr;
 };

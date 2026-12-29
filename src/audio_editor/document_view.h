@@ -29,6 +29,9 @@ public:
     // Shows what is about to be saved, where that needs a look. False: do not save.
     virtual bool confirmSave(const QString& /*path*/) { return true; }
     virtual void save(const QString& path) { document_->save(path); }
+    // Whether the game can do with it, on request.
+    virtual bool canCheck() const { return false; }
+    virtual void check() {}
 
 signals:
     void failed(const QString& text);  // to show

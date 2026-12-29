@@ -152,6 +152,7 @@ protected:
         w->show();
         w->open(dir.filePath("Test.fev"));
         view()->ffmpeg.clear();  // whether it is installed makes no difference
+        view()->askCheck = [this](const GameCheck& c, bool saving) { checked = c; ++checks; return !saving || anyway; };
         view()->askReview = [this](const QString&, bool&) { ++reviews; return review; };
     }
     FmodView* view() { return static_cast<FmodView*>(w->view()); }
@@ -186,6 +187,46 @@ protected:
     QStringList errors;
     int reviews = 0;
     bool review = true;
+    GameCheck checked;
+    int checks = 0;
+    bool anyway = true;
+};
+
+// The menus of the objects, with an answer ready for each question.
+class CreateWindow : public EditWindow {
+protected:
+    void SetUp() override {
+        EditWindow::SetUp();
+        answer();
+    }
+    void answer() {
+        auto* v = view();
+        v->askName = [this](const QString&, const QString&, const QString& now, const QString&) { offered = now; return name; };
+        v->askChoice = [this](const QString&, const QString&, const QStringList& l, int) { list = l; return int(l.indexOf(choice)); };
+        v->askWarning = [this](const QString&, const QString& text, const QStringList& l, const QString&) { warning = text; list = l; return yes; };
+    }
+    // Runs the entry of the menu of an object. False if it is not there, or grey.
+    bool run(QTreeWidgetItem* of, const QString& text) {
+        for (const auto& a : view()->actions(of))
+            if (a.text == text && a.enabled) {
+                a.run();
+                QApplication::processEvents();
+                return true;
+            }
+        return false;
+    }
+    bool run(const QString& top, const QString& object, const QString& text) {
+        auto* i = item(top, object);
+        if (!i) return false;
+        view()->tree()->setCurrentItem(i, 0, QItemSelectionModel::ClearAndSelect);
+        return run(i, text);
+    }
+    QString current() { return view()->tree()->currentItem() ? view()->tree()->currentItem()->text(0) : QString(); }
+
+    std::optional<QString> name;
+    QString offered, choice, warning;
+    QStringList list;
+    bool yes = true;
 };
 
 inline QStringList clientFiles(const char* pattern) {

@@ -1,11 +1,14 @@
 #include "fmod_objects.h"
 
+#include "game_check.h"
+
 #include "fmod/fev/fev_edit.h"
 #include "fmod/fev/fev_reader.h"
 #include "fmod/fev/fev_sample_use.h"
 
 #include <QDir>
 #include <QFileInfo>
+#include <QMap>
 #include <QRandomGenerator>
 #include <QSet>
 
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 namespace audio_editor {
@@ -117,19 +121,74 @@ std::string copyName(const std::string& name, const std::function<bool(const std
         if (const std::string n = base + " " + std::to_string(i); !used(n)) return n;
 }
 
-void newGuid(FevFile& fev, FevEvent& e) {
-    const auto all = eventsOf(fev);
-    for (;;) {
-        std::array<uint8_t, 16> random;
-        for (auto& b : random) b = uint8_t(QRandomGenerator::system()->bounded(256));
-        fev_set_guid(e, random);
-        if (std::none_of(all.begin(), all.end(), [&](const EventAt& o) { return &o.event() != &e && !std::memcmp(o.event().guid, e.guid, sizeof e.guid); })) return;
+// GUIDs that neither this project has nor another one that the game loads with it.
+class Guids {
+public:
+    Guids(const FmodDocument& doc, const FevFile& fev) {
+        for (const auto& e : fev_event_ids(fev)) used_.insert(e.guid);
+        for (const auto& p : projectsBeside(doc.path()).projects)
+            for (const auto& e : p.events) used_.insert(e.guid);
     }
+    void give(FevEvent& e) {
+        std::array<uint8_t, 16> guid;
+        do {
+            for (auto& b : guid) b = uint8_t(QRandomGenerator::system()->bounded(256));
+            fev_set_guid(e, guid);
+            std::copy(std::begin(e.guid), std::end(e.guid), guid.begin());
+        } while (!used_.insert(guid).second);
+    }
+
+private:
+    std::set<std::array<uint8_t, 16>> used_;
+};
+
+bool isMaster(const FevFile& fev, const std::string& category) { return category.empty() || category == fev.root_category.name; }
+
+// The category of a new event in a group: what most events there have, or in the groups around
+// it, or in the project.
+std::string categoryFor(FevFile& fev, const FevEventGroup* group) {
+    std::vector<std::string> paths;
+    std::function<void(const FevEventCategory&, const std::string&)> list = [&](const FevEventCategory& c, const std::string& above) {
+        for (const auto& s : c.subcategories) {
+            paths.push_back(above + s.name);
+            list(s, above + s.name + "/");
+        }
+    };
+    list(fev.root_category, {});
+    if (paths.empty()) throw failure("The project has no category below master. Create one first: with an event directly in master the game has no sound at all.");
+    auto most = [&](const std::vector<const FevEventGroup*>& in) {
+        std::map<std::string, size_t> count;
+        std::function<void(const FevEventGroup&)> look = [&](const FevEventGroup& g) {
+            for (const auto& e : g.events) ++count[e.category];
+            for (const auto& s : g.subgroups) look(s);
+        };
+        for (const auto* g : in) look(*g);
+        const std::string* best = nullptr;
+        for (const auto& p : paths)
+            if (count.contains(p) && (!best || count[p] > count[*best])) best = &p;
+        return best;
+    };
+    const auto groups = groupsOf(fev);
+    for (const FevEventGroup* g = group; g;) {
+        if (const auto* best = most({g})) return *best;
+        const auto here = std::find_if(groups.begin(), groups.end(), [&](const GroupAt& x) { return &x.group() == g; });
+        g = here == groups.end() ? nullptr : here->parent;
+    }
+    std::vector<const FevEventGroup*> all;
+    for (const auto& g : fev.event_groups) all.push_back(&g);
+    if (const auto* best = most(all)) return *best;
+    const auto other = std::find_if(paths.begin(), paths.end(), [](const std::string& p) { return !sameText(p, "music"); });
+    return other == paths.end() ? paths[0] : *other;
 }
 
-void newGuids(FevFile& fev, FevEventGroup& g) {
-    for (auto& e : g.events) newGuid(fev, e);
-    for (auto& s : g.subgroups) newGuids(fev, s);
+// What a copied event cannot keep.
+void freshen(FevFile& fev, const FevEventGroup& around, FevEvent& e, Guids& guids) {
+    guids.give(e);
+    if (isMaster(fev, e.category)) e.category = categoryFor(fev, &around);
+}
+void freshen(FevFile& fev, FevEventGroup& g, Guids& guids) {
+    for (auto& e : g.events) freshen(fev, g, e, guids);
+    for (auto& s : g.subgroups) freshen(fev, s, guids);
 }
 
 std::vector<FevEventGroup>& groupsBelow(FevFile& fev, int parent) {
@@ -198,7 +257,8 @@ void duplicateGroup(FmodDocument& doc, int group) {
         copy.name = copyName(copy.name, [&](const std::string& n) { return taken(*g.list, n); });
         copy.name_strr_index = -1;
         auto& now = *g.list->insert(g.list->begin() + std::ptrdiff_t(g.place) + 1, std::move(copy));
-        newGuids(fev, now);
+        Guids guids(doc, fev);
+        freshen(fev, now, guids);
         return at(FmodPlace::Group, placeOf(fev, now));
     });
 }
@@ -247,9 +307,11 @@ void createEvent(FmodDocument& doc, int group, const QString& name, int definiti
     doc.edit("New event " + name, at(FmodPlace::Group, group), [&](FevFile& fev) {
         auto& g = groupsOf(fev).at(size_t(group)).group();
         needFree(g.events, name.toStdString(), "an event");
+        const std::string category = categoryFor(fev, &g);
         g.events.push_back(definition < 0 ? fev_new_event(name.toStdString(), fev.version)
                                           : fev_new_simple_event(name.toStdString(), uint16_t(definition), fev.version));
-        newGuid(fev, g.events.back());
+        g.events.back().category = category;
+        Guids(doc, fev).give(g.events.back());
         return atEvent(placeOf(fev, g.events.back()));
     });
 }
@@ -273,7 +335,8 @@ void duplicateEvent(FmodDocument& doc, int event) {
         copy.name = copyName(copy.name, [&](const std::string& n) { return taken(list, n); });
         copy.name_strr_index = -1;
         auto& now = *list.insert(list.begin() + std::ptrdiff_t(e.place) + 1, std::move(copy));
-        newGuid(fev, now);
+        Guids guids(doc, fev);
+        freshen(fev, *e.group, now, guids);
         return atEvent(placeOf(fev, now));
     });
 }
@@ -390,6 +453,7 @@ void moveBy(FmodDocument& doc, const FmodPlace& p, const QString& kind, int effe
 }
 
 void setCategory(FmodDocument& doc, const QList<int>& events, int category) {
+    if (category <= 0) throw failure("An event has to be in a category below master: with one directly in it the game has no sound at all.");
     const std::string path = doc.categoryPath(category).toStdString();
     doc.edit("Category " + doc.categoryPath(category), atEvent(events.value(0)), [&](FevFile& fev) {
         const auto all = eventsOf(fev);
@@ -739,10 +803,37 @@ QStringList categoryUsers(const FmodDocument& doc, int category) {
     return users;
 }
 
+namespace {
+// Events name their category by its path, and this one's would be that of the first.
+void needOther(const FevFile& fev, bool atTop, const QString& name) {
+    if (atTop && sameText(name.toStdString(), fev.root_category.name)) throw failure("The first category has this name.");
+}
+} // namespace
+
+QList<int> eventCategories(const FmodDocument& doc, int but) {
+    QList<int> all;
+    const QString gone = but > 0 ? doc.categoryPath(but) : QString();
+    for (int i = 1; i < int(doc.categoryCount()); ++i)
+        if (gone.isEmpty() || (doc.categoryPath(i) != gone && !doc.categoryPath(i).startsWith(gone + "/"))) all << i;
+    return all;
+}
+
+int usualCategory(const FmodDocument& doc, const QList<int>& of) {
+    QMap<QString, int> count;
+    for (size_t i = 0; i < doc.eventCount(); ++i) ++count[text(doc.event(int(i)).category)];
+    int best = -1;
+    for (const int i : of)
+        if (best < 0 || count.value(doc.categoryPath(i)) > count.value(doc.categoryPath(best))) best = i;
+    return best;
+}
+
+bool inMaster(const FmodDocument& doc, int event) { return isMaster(doc.fev(), doc.event(event).category); }
+
 void createCategory(FmodDocument& doc, int parent, const QString& name) {
     need(wrongName(name));
     doc.edit("New category " + name, at(FmodPlace::Category, parent), [&](FevFile& fev) {
         auto& list = categoryOf(fev, parent).subcategories;
+        needOther(fev, &list == &fev.root_category.subcategories, name);
         needFree(list, name.toStdString(), "a category");
         list.push_back(fev_new_category(name.toStdString()));
         return at(FmodPlace::Category, placeOf(fev, list.back()));
@@ -757,19 +848,22 @@ void renameCategory(FmodDocument& doc, int category, const QString& name) {
     doc.edit("Rename category to " + name, at(FmodPlace::Category, category), [&](FevFile& fev) {
         const auto c = categoryIn(fev, category);
         needFree(c.parent->subcategories, name.toStdString(), "a category", &c.category());
+        needOther(fev, c.parent == &fev.root_category, name);
         c.category().name = name.toStdString();
         fev_replace_category(fev, from, to);
         return at(FmodPlace::Category, category);
     });
 }
 
-void deleteCategory(FmodDocument& doc, int category) {
+void deleteCategory(FmodDocument& doc, int category, int to) {
     if (isFixedCategory(doc, category)) throw failure("The categories master and music cannot be deleted.");
     const QString path = doc.categoryPath(category);
-    const std::string parent = path.contains('/') ? path.section('/', 0, -2).toStdString() : doc.fev().root_category.name;
+    if (to >= 0 && !eventCategories(doc, category).contains(to)) throw failure("Its events cannot get this category.");
+    const std::string next = to >= 0 ? doc.categoryPath(to).toStdString() : path.contains('/') ? path.section('/', 0, -2).toStdString() : std::string();
+    if (next.empty() && !categoryUsers(doc, category).isEmpty()) throw failure("Its events need another category than master.");
     doc.edit("Delete category " + path, at(FmodPlace::Category, category), [&](FevFile& fev) {
         for (const auto& e : eventsOf(fev))
-            if (const QString c = text(e.event().category); c == path || c.startsWith(path + "/")) e.event().category = parent;
+            if (const QString c = text(e.event().category); c == path || c.startsWith(path + "/")) e.event().category = next;
         const auto c = categoryIn(fev, category);
         takeOut(c.parent->subcategories, c.place);
         return c.parent == &fev.root_category ? at(FmodPlace::Category, 0) : at(FmodPlace::Category, placeOf(fev, *c.parent));

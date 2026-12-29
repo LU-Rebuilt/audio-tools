@@ -14,7 +14,7 @@ gtest_discover_tests(test_audio_tools DISCOVERY_TIMEOUT 60)
 
 if(TARGET audio_editor_lib)
     add_executable(test_audio_editor test_audio_editor.cpp test_audio_editor_fmod.cpp test_audio_editor_edit.cpp
-        test_audio_editor_create.cpp test_audio_editor_music.cpp fmod_samples.h fmod_edit_fixtures.h)
+        test_audio_editor_create.cpp test_audio_editor_music.cpp test_audio_editor_check.cpp fmod_samples.h fmod_edit_fixtures.h)
     target_link_libraries(test_audio_editor PRIVATE audio_editor_lib GTest::gtest)
     target_compile_definitions(test_audio_editor PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
     # Without a screen and without a sound device.

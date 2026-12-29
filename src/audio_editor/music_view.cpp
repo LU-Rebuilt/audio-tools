@@ -19,9 +19,9 @@ using namespace lu::assets;
 
 namespace {
 
-const char* kByName = "The game begins cues by their name or number: one that it uses does nothing any more under another name.";
+const char* kByName = "The game begins cues by their name or number. The name has to stay exactly the same, upper and lower case included, or a cue that it uses does nothing any more.";
 const char* kGone = "What the game asks for does nothing any more.";
-const char* kParameter = "The game sets the parameters by their name or number.";
+const char* kParameter = "The game sets the parameters by their name or number, so one that it uses has to keep its exact name.";
 
 QString fileName(const std::string& path) {
     const QString p = QString::fromStdString(path);

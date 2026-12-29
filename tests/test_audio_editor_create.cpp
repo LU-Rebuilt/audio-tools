@@ -70,7 +70,7 @@ TEST_F(Create, Events) {
     EXPECT_EQ(step([&] { createEvent(*doc, 2, "One", 1); }), QStringList{"+event group Root / event group Second / event One"});
     const FevEvent one = find("Root/Second/One");
     EXPECT_EQ(one.event_type, FevEventType::SIMPLE);
-    EXPECT_EQ(one.category, "master");
+    EXPECT_EQ(one.category, "SFX");  // what the others have, not master
     EXPECT_EQ(one.guid[7] >> 4, 4);  // random
     EXPECT_EQ(one.guid[8] >> 6, 2);
     EXPECT_EQ(plays("Root/Second/One"), "/a/Both");
@@ -282,10 +282,19 @@ TEST_F(Create, Categories) {
     fails([&] { deleteCategory(*doc, 0); });
     step([&] { deleteCategory(*doc, 3); });
     EXPECT_EQ(ev(1).category, "Sounds");
-    step([&] { deleteCategory(*doc, 2); });
-    EXPECT_EQ(ev(1).category, "master");
-    step([&] { setCategory(*doc, {0, 1}, 1); });
+    // No event is left directly in master.
+    fails([&] { deleteCategory(*doc, 2); });
+    fails([&] { deleteCategory(*doc, 2, 2); });
+    fails([&] { deleteCategory(*doc, 2, 0); });
+    EXPECT_EQ(eventCategories(*doc, 2), QList<int>{1});
+    step([&] { deleteCategory(*doc, 2, 1); });
     EXPECT_EQ(ev(0).category, "music");
+    EXPECT_EQ(ev(1).category, "music");
+    fails([&] { setCategory(*doc, {0, 1}, 0); });
+    step([&] { createCategory(*doc, 1, "Deep"); });
+    step([&] { setCategory(*doc, {1}, 2); });
+    EXPECT_EQ(ev(1).category, "music/Deep");
+    fails([&] { createCategory(*doc, 0, "Master"); });
 }
 
 TEST_F(Create, UserProperties) {
@@ -500,43 +509,6 @@ TEST_F(Create, TheReviewShowsObjectsFirst) {
     EXPECT_EQ(groups.mid(0, 4), (QStringList{"Files (2)", "Created (3)", "Deleted (1)", "Renamed (1)"}).replaceInStrings("Files (2)", "Files")) << groups.join("; ").toStdString();
     for (const auto& g : groups.mid(4)) EXPECT_TRUE(g.startsWith("Minor") && g.endsWith("closed")) << g.toStdString();
 }
-
-namespace {
-
-class CreateWindow : public EditWindow {
-protected:
-    void SetUp() override {
-        EditWindow::SetUp();
-        auto* v = view();
-        v->askName = [this](const QString&, const QString&, const QString& now, const QString&) { offered = now; return name; };
-        v->askChoice = [this](const QString&, const QString&, const QStringList& l, int) { list = l; return int(l.indexOf(choice)); };
-        v->askWarning = [this](const QString&, const QString& text, const QStringList& l, const QString&) { warning = text; list = l; return yes; };
-    }
-    // Runs the entry of the menu of an object. False if it is not there, or grey.
-    bool run(QTreeWidgetItem* of, const QString& text) {
-        for (const auto& a : view()->actions(of))
-            if (a.text == text && a.enabled) {
-                a.run();
-                QApplication::processEvents();
-                return true;
-            }
-        return false;
-    }
-    bool run(const QString& top, const QString& object, const QString& text) {
-        auto* i = item(top, object);
-        if (!i) return false;
-        view()->tree()->setCurrentItem(i, 0, QItemSelectionModel::ClearAndSelect);
-        return run(i, text);
-    }
-    QString current() { return view()->tree()->currentItem() ? view()->tree()->currentItem()->text(0) : QString(); }
-
-    std::optional<QString> name;
-    QString offered, choice, warning;
-    QStringList list;
-    bool yes = true;
-};
-
-} // namespace
 
 TEST_F(CreateWindow, EventsFromTheMenu) {
     name = "Boom";
@@ -820,7 +792,11 @@ TEST(RealFmodCreate, EveryKindOfStepOnEveryProject) {
             check("rename event", [&] { renameEvent(*doc, e, "new name"); }, "renamed event ");
             check("duplicate event", [&] { duplicateEvent(*doc, e); }, "created event " + p.section('/', 0, -2));
             check("delete event", [&] { deleteEvents(*doc, {e}); }, "deleted event " + p);
-            check("new event", [&] { createEvent(*doc, 0, "new event", definitions ? 0 : -1); }, "created event ");
+            check("new event", [&] {
+                createEvent(*doc, 0, "new event", definitions ? 0 : -1);
+                EXPECT_FALSE(inMaster(*doc, doc->shown().index));
+                EXPECT_TRUE(gameCheck(doc->fev(), path).problems.isEmpty());
+            }, "created event ");
             check("new layer", [&] { createLayer(*doc, e); }, "created layer ");
             check("new parameter", [&] { createParameter(*doc, e, "new"); }, "created parameter ");
             if (ev.layers.size() > 1) check("delete layer", [&] { deleteLayer(*doc, e, 0); }, "deleted layer ");

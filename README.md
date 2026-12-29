@@ -216,7 +216,28 @@ Values take FMOD Designer's units and ranges. What you do not touch keeps its ex
 | Categories | create, rename, reorder, delete. "master" and "music" have to stay |
 | Banks | create with a first sound, add sounds, delete sounds that nothing uses, take an unused bank out of the project |
 
-New objects have the settings that FMOD Designer gives them. What points to an object keeps pointing to it when it is moved or renamed. Before something in use is deleted, a list shows by what. **The game finds events by their path**, such as `Weapons/Root/Spear/Spear_Start`: an event that it uses does not play any more when it, or a group around it, is renamed, moved or deleted. A renamed or moved event keeps its GUID; a new one or a copy gets a new, random one.
+New objects have the settings that FMOD Designer gives them. What points to an object keeps pointing to it when it is moved or renamed. Before something in use is deleted, a list shows by what. A renamed or moved event keeps its GUID; a new one or a copy gets a new, random one.
+
+**How the game finds events.** The 1.10.64 client goes by an event's GUID and nothing else:
+- An event that the game uses can be renamed and moved, and so can the groups around it.
+- A deleted event is silent wherever the game uses its GUID.
+- A new event is heard once something in the game names its GUID. Right-click the event, then Copy GUID: that gives it as the client's database has it, such as `{3b37b5fb-524e-4eef-85f8-90618b15085b}`.
+- New events belong in a `.fev` that the game has. It loads a fixed list of them, so one with a new name is never loaded. If one of the list is missing or broken, there is no sound at all.
+- Categories, music cues and event parameters are found by name, where upper and lower case count. Those that the game uses have to keep their names.
+
+**Check for the game**, in the menu Sound, looks for what the game trips over. The same check runs before saving, and asks only if there is something; you can save all the same.
+
+| Problem | What the game does |
+|---|---|
+| An event directly in the category "master" | No sound at all, in the whole game |
+| Two events with the same GUID, in this file or in another `.fev` that the game loads with it | The same |
+| A `.fev` around this one that cannot be read | The same |
+| The user property NDAudioMixerProgram is not a string, or NDAudioMixerProgramAOE not a float | Probably the same |
+| Two events with the same path | Risky: the game asks FMOD for each event by its path once |
+
+The client's own files have none of these. The other `.fev` files are those in the same folder, or in all of `NDAudio` if the project is in there. The `VO.fev` files of the languages share their GUIDs; the game loads one of them.
+
+The program does not put events into "master" itself. A new event gets the category that most events around it have. Before a category is deleted, you choose another one for its events. If there is no category below "master", the program offers to create one.
 
 **Adding a sound** works like replacing one, below: an `.mp3` or `.mp2` with a constant bitrate goes in as it is. It gets the place in the bank that FMOD Designer would give it, and a new sound definition if you like. If another project in the folder uses the same bank, the program refuses, because the numbers of the samples would change for it.
 

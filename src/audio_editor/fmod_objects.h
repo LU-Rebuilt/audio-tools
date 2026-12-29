@@ -23,6 +23,9 @@ void moveGroup(FmodDocument& doc, int group, int parent);
 void deleteGroup(FmodDocument& doc, int group);
 
 // A simple event plays one sound definition; definition -1: a multi-track event with an empty layer.
+// It gets the category that most events around it have, never "master": one event there and the
+// game has no sound at all (lu-assets' fev_game_check.h). The same goes for copies of events in
+// "master". Without another category these functions refuse, see hasCategory().
 void createEvent(FmodDocument& doc, int group, const QString& name, int definition);
 void renameEvent(FmodDocument& doc, int event, const QString& name);
 void duplicateEvent(FmodDocument& doc, int event);
@@ -32,7 +35,7 @@ void deleteEvents(FmodDocument& doc, const QList<int>& events);
 bool canMoveBy(const FmodDocument& doc, const FmodPlace& place, const QString& kind, int effect, int by);
 void moveBy(FmodDocument& doc, const FmodPlace& place, const QString& kind, int effect, int by);
 
-void setCategory(FmodDocument& doc, const QList<int>& events, int category);
+void setCategory(FmodDocument& doc, const QList<int>& events, int category);  // not "master"
 // Of an event or a group.
 void setUserProperties(FmodDocument& doc, const FmodPlace& place, const std::vector<lu::assets::FevUserProperty>& properties);
 
@@ -86,8 +89,14 @@ lu::assets::FevWaveform waveformFor(FmodDocument& doc, const std::string& bank, 
 
 void createCategory(FmodDocument& doc, int parent, const QString& name);
 void renameCategory(FmodDocument& doc, int category, const QString& name);
-// Its events get the category around it.
-void deleteCategory(FmodDocument& doc, int category);
+// Its events get the category `to`, or if that is -1 the one around it, which cannot be "master".
+void deleteCategory(FmodDocument& doc, int category, int to = -1);
+// The categories that events can be in: all but "master". `but`: without this one and those in it.
+QList<int> eventCategories(const FmodDocument& doc, int but = -1);
+inline bool hasCategory(const FmodDocument& doc) { return !eventCategories(doc).isEmpty(); }
+// The one that most events have, of these.
+int usualCategory(const FmodDocument& doc, const QList<int>& of);
+bool inMaster(const FmodDocument& doc, int event);
 // "master" and "music" have to stay as they are: FMOD Designer does not let go of them either.
 bool isFixedCategory(const FmodDocument& doc, int category);
 QStringList categoryUsers(const FmodDocument& doc, int category);

@@ -13,6 +13,8 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace audio_editor {
 
 namespace {
@@ -73,6 +75,46 @@ bool askSwap(QWidget* parent, const SoundSwap& s) {
     return dialog.exec() == QDialog::Accepted;
 }
 
+bool askCheck(QWidget* parent, const GameCheck& c, bool saving) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Check for the game");
+    dialog.setObjectName("Check for the game");
+    auto* column = new QVBoxLayout(&dialog);
+    const bool silence = std::any_of(c.problems.begin(), c.problems.end(), [](const GameProblem& p) { return p.silence; });
+    auto* result = line(c.problems.isEmpty() ? "Nothing found that the game would trip over."
+                        : silence            ? "With this the game has no sound at all, not only in these events."
+                                             : "The game can have trouble with this.");
+    result->setObjectName("Result");
+    column->addWidget(result);
+    if (!c.problems.isEmpty()) {
+        auto* tree = new QTreeWidget;
+        tree->setObjectName("Problems");
+        tree->setHeaderHidden(true);
+        tree->setWordWrap(true);
+        for (const auto& p : c.problems) {
+            auto* g = group(tree, QString("%1 (%2)").arg(p.text).arg(p.where.size()));
+            for (const QString& w : p.where) (new QTreeWidgetItem(g, {w}))->setToolTip(0, w);
+            g->setToolTip(0, p.text);
+            g->setExpanded(p.where.size() <= 20);
+        }
+        column->addWidget(tree, 1);
+    }
+    column->addWidget(line(QString("Looked at: %1 events%2.").arg(c.events).arg(c.beside ? QString(", and the GUIDs in %1 other .fev files around it").arg(c.beside) : QString())));
+    if (!saving)
+        column->addWidget(line("The game loads a fixed list of .fev files. One with a new name is never loaded, and without one of the list there is no sound at all. "
+                               "It knows events by their GUID: a new one is heard once something in the game names its GUID."));
+    auto* buttons = new QDialogButtonBox(saving ? QDialogButtonBox::Cancel : QDialogButtonBox::Close);
+    if (saving) buttons->addButton("Save anyway", QDialogButtonBox::AcceptRole)->setAutoDefault(false);
+    auto* no = buttons->button(saving ? QDialogButtonBox::Cancel : QDialogButtonBox::Close);
+    no->setDefault(true);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    column->addWidget(buttons);
+    no->setFocus();
+    dialog.resize(640, c.problems.isEmpty() ? 0 : 420);
+    return dialog.exec() == QDialog::Accepted;
+}
+
 bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allBanks) {
     QDialog dialog(parent);
     dialog.setWindowTitle("Save " + QFileInfo(to).fileName());
@@ -102,6 +144,9 @@ bool askReview(QWidget* parent, FmodDocument& doc, const QString& to, bool& allB
         if (game) text = "These files are in a game folder. ";
         if (copies) text += "The files as they are now are kept beside the new ones.";
         else if (over) text += "There is a copy from before the first change already; the files as they are now are not kept.";
+        // The game's list has names, not whatever is there.
+        if (doc.path().isEmpty() || QFileInfo(to).fileName().compare(QFileInfo(doc.path()).fileName(), Qt::CaseInsensitive))
+            text += QString(text.isEmpty() ? "" : " ") + "The game loads a fixed list of .fev files, and none with another name. Put new events into one that it has.";
         overwrites->setText(text);
         overwrites->setVisible(!text.isEmpty());
         save->setText(game ? "Overwrite the game's files" : "Save");

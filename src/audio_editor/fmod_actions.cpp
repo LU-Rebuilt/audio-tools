@@ -4,7 +4,9 @@
 
 #include "fmod/fev/fev_edit.h"
 
+#include <QClipboard>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QTreeWidget>
 
 #include <algorithm>
@@ -15,7 +17,9 @@ using namespace lu::assets;
 
 namespace {
 
-const char* kPathNote = "The game finds events by their path: one that it uses does not play under another.";
+const char* kGuidNote = "The game knows events by their GUID, which stays the same: this is safe for the ones it uses.";
+const char* kNewEvent = "It is heard once something in the game names its GUID: right-click it, then Copy GUID.";
+const char* kCategoryNote = "The game finds categories by their exact name, upper and lower case included. Under another name its own volume and effects do nothing for one.";
 
 QString lastPart(const QString& path) { return path.mid(path.lastIndexOf('/') + 1); }
 
@@ -58,11 +62,43 @@ QList<int> FmodView::selectedEvents() const {
 }
 
 void FmodView::chooseCategory(const QList<int>& events) {
-    if (events.isEmpty()) return;
-    QStringList all;
-    for (size_t i = 0; i < doc_.categoryCount(); ++i) all << doc_.categoryPath(int(i));
-    const int to = askChoice("Category", "Category", all, int(all.indexOf(nameOf(doc_.event(events[0]).category))));
-    if (to >= 0) attempt([&] { setCategory(doc_, events, to); });
+    if (events.isEmpty() || !needCategory()) return;
+    const auto all = eventCategories(doc_);
+    QStringList names;
+    for (const int i : all) names << doc_.categoryPath(i);
+    const int to = askChoice("Category", "Category", names, int(names.indexOf(nameOf(doc_.event(events[0]).category))));
+    if (to >= 0) attempt([&] { setCategory(doc_, events, all[to]); });
+}
+
+bool FmodView::needCategory() {
+    if (hasCategory(doc_)) return true;
+    const auto name = askName("New category", "Name", "SFX",
+                              "The project has no category below master, and with an event directly in master the game has no sound at all. So create one first.");
+    if (name) attempt([&] { createCategory(doc_, 0, *name); });
+    return hasCategory(doc_);
+}
+
+void FmodView::removeCategory(int category) {
+    const auto users = categoryUsers(doc_, category);
+    if (!askWarning("Delete category", QString(kCategoryNote) + (users.isEmpty() ? "" : " These events need another one:"), users, "Delete")) return;
+    int to = -1;
+    if (!users.isEmpty()) {
+        auto all = eventCategories(doc_, category);
+        if (all.isEmpty()) {
+            const auto name = askName("New category", "Name", {}, "There is no other category below master, and with an event directly in master the game has no sound at all. "
+                                                                  "So create one for the events.");
+            if (!name) return;
+            createCategory(doc_, 0, *name);  // comes last: the others keep their places
+            all = eventCategories(doc_, category);
+        }
+        QStringList names;
+        for (const int i : all) names << doc_.categoryPath(i);
+        const qsizetype around = names.indexOf(doc_.categoryPath(category).section('/', 0, -2));
+        const int chosen = all.size() == 1 ? 0 : askChoice("Delete category", "Category for its events", names, around >= 0 ? int(around) : int(all.indexOf(usualCategory(doc_, all))));
+        if (chosen < 0) return;
+        to = all[chosen];
+    }
+    deleteCategory(doc_, category, to);
 }
 
 void FmodView::editUserProperties(const FmodPlace& p) {
@@ -233,7 +269,7 @@ QList<FmodView::Action> FmodView::partActions(const FmodPlace& p, const QString&
         add("Delete effect", [=, this] { deleteEffect(doc_, event, part, effect); });
     } else if (kind == "parameter") {
         add("Rename…", [=, this] {
-            const auto name = askName("Rename parameter", "Name", nameOf(doc_.event(event).parameters[size_t(part)].name), "The game sets parameters by their name.");
+            const auto name = askName("Rename parameter", "Name", nameOf(doc_.event(event).parameters[size_t(part)].name), "The game sets parameters by their name, so one that it uses has to keep it.");
             if (name) renameParameter(doc_, event, part, *name);
         });
         add("Make primary", [=, this] { makePrimary(doc_, event, part); }, fev_primary(e) != part);
@@ -275,23 +311,27 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
     if (p.kind == FmodPlace::Group) {
         if (i >= 0) {
             add("New simple event…", [=, this] {
-                const auto name = askName("New simple event", "Name", {}, "It plays one sound definition.");
-                if (!name) return;
+                const auto name = askName("New simple event", "Name", {}, QString("It plays one sound definition. ") + kNewEvent);
+                if (!name || !needCategory()) return;
                 if (const int d = chooseDefinition("New simple event"); d >= 0) createEvent(doc_, i, *name, d);
             });
             add("New multi-track event…", [=, this] {
-                if (const auto name = askName("New multi-track event", "Name", {}, "It has layers, parameters and effects.")) createEvent(doc_, i, *name, -1);
+                if (const auto name = askName("New multi-track event", "Name", {}, QString("It has layers, parameters and effects. ") + kNewEvent); name && needCategory()) createEvent(doc_, i, *name, -1);
             });
         }
         add("New group…", [=, this] { if (const auto name = askName("New group", "Name", {}, {})) createGroup(doc_, i, *name); });
         if (i < 0) return list;
         line();
         add("Rename…", [=, this] {
-            if (const auto name = askName("Rename group", "Name", nameOf(doc_.group(i).name), kPathNote)) renameGroup(doc_, i, *name);
+            if (const auto name = askName("Rename group", "Name", nameOf(doc_.group(i).name), kGuidNote)) renameGroup(doc_, i, *name);
         });
-        add("Duplicate", [=, this] { duplicateGroup(doc_, i); });
+        add("Duplicate", [=, this] {
+            bool master = false;
+            for (int k = 0; k < int(doc_.eventCount()); ++k) master |= doc_.eventPath(k).startsWith(doc_.groupPath(i) + "/") && inMaster(doc_, k);
+            if (!master || needCategory()) duplicateGroup(doc_, i);
+        });
         add("Move to…", [=, this] {
-            const int to = askChoice("Move group", QString("Into the group. ") + kPathNote, QStringList{"(top)"} + groupPaths(), 0);
+            const int to = askChoice("Move group", QString("Into the group. ") + kGuidNote, QStringList{"(top)"} + groupPaths(), 0);
             if (to >= 0) moveGroup(doc_, i, to - 1);
         });
         upDown();
@@ -301,7 +341,7 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
             QStringList events;
             for (size_t k = 0; k < doc_.eventCount(); ++k)
                 if (doc_.eventPath(int(k)).startsWith(doc_.groupPath(i) + "/")) events << doc_.eventPath(int(k));
-            if (events.isEmpty() || askWarning("Delete group", QString("%1 events are deleted with it. Those that the game uses do not play any more.").arg(events.size()), events, "Delete"))
+            if (events.isEmpty() || askWarning("Delete group", QString("%1 events are deleted with it. Wherever the game uses their GUIDs, nothing is heard any more.").arg(events.size()), events, "Delete"))
                 deleteGroup(doc_, i);
         });
     } else if (p.kind == FmodPlace::Event) {
@@ -315,21 +355,26 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
                 if (name) createParameter(doc_, i, *name);
             });
             line();
-            add("Rename…", [=, this] { if (const auto name = askName("Rename event", "Name", nameOf(doc_.event(i).name), kPathNote)) renameEvent(doc_, i, *name); });
-            add("Duplicate", [=, this] { duplicateEvent(doc_, i); });
+            add("Rename…", [=, this] { if (const auto name = askName("Rename event", "Name", nameOf(doc_.event(i).name), kGuidNote)) renameEvent(doc_, i, *name); });
+            add("Duplicate", [=, this] { if (!inMaster(doc_, i) || needCategory()) duplicateEvent(doc_, i); });
         }
         add("Move to…", [=, this] {
-            const int to = askChoice("Move event", QString("Into the group. ") + kPathNote, groupPaths(), int(groupPaths().indexOf(doc_.eventPath(i).section('/', 0, -2))));
+            const int to = askChoice("Move event", QString("Into the group. ") + kGuidNote, groupPaths(), int(groupPaths().indexOf(doc_.eventPath(i).section('/', 0, -2))));
             if (to >= 0) moveEvents(doc_, events, to);
         });
         if (events.size() == 1) upDown();
         add("Category…", [=, this] { chooseCategory(events); });
+        add(events.size() == 1 ? "Copy GUID" : "Copy GUIDs", [=, this] {
+            QStringList guids;
+            for (const int k : events) guids << QString::fromStdString(fev_guid_text(doc_.event(k).guid));
+            QGuiApplication::clipboard()->setText(guids.join("\n"));
+        });
         if (events.size() == 1) add("User properties…", [=, this] { editUserProperties(p); });
         line();
         add("Delete…", [=, this] {
             QStringList paths;
             for (const int k : events) paths << doc_.eventPath(k);
-            if (askWarning("Delete event", "What the game uses does not play any more:", paths, "Delete")) deleteEvents(doc_, events);
+            if (askWarning("Delete event", "Wherever the game uses its GUID, nothing is heard any more:", paths, "Delete")) deleteEvents(doc_, events);
         });
     } else if (p.kind == FmodPlace::Definition && p.part >= 0) {
         return partActions(p, "waveform", -1);
@@ -361,7 +406,7 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
                 if (groups.isEmpty()) throw std::runtime_error("The project has no event group yet. Create one first.");
                 const int group = askChoice("New simple event", "Event group", groups, 0);
                 if (group < 0) return;
-                if (const auto name = askName("New simple event", "Name", lastPart(nameOf(doc_.fev().sound_definitions[size_t(i)].name)), {})) createEvent(doc_, group, *name, i);
+                if (const auto name = askName("New simple event", "Name", lastPart(nameOf(doc_.fev().sound_definitions[size_t(i)].name)), kNewEvent); name && needCategory()) createEvent(doc_, group, *name, i);
             });
             line();
             add("Rename…", [=, this] {
@@ -383,14 +428,10 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
         add("New category…", [=, this] { if (const auto name = askName("New category", "Name", {}, {})) createCategory(doc_, i, *name); });
         const bool fixed = isFixedCategory(doc_, i);
         add("Rename…", [=, this] {
-            if (const auto name = askName("Rename category", "Name", nameOf(doc_.category(i).name), "The game sets the volume of categories by their name.")) renameCategory(doc_, i, *name);
+            if (const auto name = askName("Rename category", "Name", nameOf(doc_.category(i).name), kCategoryNote)) renameCategory(doc_, i, *name);
         }, !fixed);
         upDown();
-        add("Delete…", [=, this] {
-            const auto users = categoryUsers(doc_, i);
-            const QString text = QString("The game sets the volume of categories by their name.") + (users.isEmpty() ? "" : " These events get the category around it:");
-            if (askWarning("Delete category", text, users, "Delete")) deleteCategory(doc_, i);
-        }, !fixed);
+        add("Delete…", [=, this] { removeCategory(i); }, !fixed);
     } else if (const QString folder = item->data(0, kFolder).toString(); !folder.isEmpty()) {
         add("New sound definition…", [=] { newDefinition(folder); });
         if (folder == "/") return list;

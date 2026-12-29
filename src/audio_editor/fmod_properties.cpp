@@ -98,6 +98,10 @@ Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
             p.children.append({"Parameter", "none", {}});
             continue;
         }
+        if (name == "GUID") {
+            p.children.prepend({name, value, {}});  // what the game knows the event by
+            continue;
+        }
         const Setting* setting = findSetting(kind, name);
         p.children.append({setting ? setting->name : name.left(1).toUpper() + name.mid(1), shownValue(kind, name, value), {}, setting, part, sound});
     }

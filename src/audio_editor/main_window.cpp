@@ -147,6 +147,12 @@ void MainWindow::buildMenus() {
     autoSounds_->setChecked(true);
     sound->addAction("Look for &new sounds", this, [this] { setSoundFolder(services_.library.root(), soundsByHand_); });
 
+    sound->addSeparator();
+    check_ = sound->addAction("&Check for the game…", this, [this] {
+        finishTyping();
+        if (view()) view()->check();
+    });
+
     menuBar()->addMenu("&View")->addAction(dock_->toggleViewAction());
     menuBar()->addMenu("&Help")->addAction("&About", this, [this] {
         QMessageBox::about(this, "About LU Audio Editor",
@@ -276,6 +282,7 @@ void MainWindow::updateTitles() {
     }
     auto* v = view();
     for (QAction* a : needDocument_) a->setEnabled(v != nullptr);
+    check_->setEnabled(v && v->canCheck());
     auto* stack = v ? &v->document().undoStack() : nullptr;
     undo_->setEnabled(stack && stack->canUndo());
     redo_->setEnabled(stack && stack->canRedo());
