@@ -90,7 +90,7 @@ void FmodView::editCurve(const FmodPlace& p, int effect) {
         }
     if (v.control_parameter_index >= 0 && size_t(v.control_parameter_index) < e.parameters.size()) {
         const auto& parameter = e.parameters[size_t(v.control_parameter_index)];
-        q.parameter = QString("0 to 1 is %1 from %2 to %3").arg(nameOf(parameter.name)).arg(double(parameter.minimum_value)).arg(double(parameter.maximum_value));
+        q.parameter = QString("The position follows the parameter %1: 0 is %2, 1 is %3.").arg(nameOf(parameter.name)).arg(double(parameter.minimum_value)).arg(double(parameter.maximum_value));
     }
     q.points = v.points;
     if (const auto next = askCurve(q)) attempt([&] { setCurve(doc_, p.index, p.part, effect, *next); });

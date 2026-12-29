@@ -565,7 +565,7 @@ void FmodView::show(QTreeWidgetItem* item) {
         addProperties(properties_->invisibleRootItem(), p.children, item ? place(item) : FmodPlace{});
     }
     sampleButtons_->setVisible(plays == Plays::Sample && count <= 1);
-    hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. Grey ones cannot be changed here.");
+    hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. A right-click shows what else can be done.");
     hint_->setVisible(node != nullptr);
     if (plays == Plays::Sample && count <= 1) {
         bool there = false;

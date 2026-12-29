@@ -152,6 +152,8 @@ std::optional<std::vector<FevUserProperty>> askUserProperties(QWidget* parent, c
     w.column->addWidget(table, 1);
     auto* more = new QPushButton("Add");
     auto* less = new QPushButton("Remove");
+    more->setAutoDefault(false);
+    less->setAutoDefault(false);
     auto* row = new QHBoxLayout;
     row->addWidget(more);
     row->addWidget(less);
@@ -318,7 +320,7 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
     curve->setPoints(q.points);
     auto* table = new QTableWidget(0, 3);
     table->setObjectName("Points");
-    table->setHorizontalHeaderLabels({q.parameter.isEmpty() ? QString("Position") : "Position (" + q.parameter + ")", q.value, "Shape up to the next"});
+    table->setHorizontalHeaderLabels({"Position", q.value, "Shape up to the next"});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     auto fill = [&] {
@@ -370,6 +372,8 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
     QObject::connect(table, &QTableWidget::currentCellChanged, curve, [=](int row) { if (row >= 0 && row != curve->selected()) curve->select(row); });
     auto* add = new QPushButton("Add point");
     auto* remove = new QPushButton("Remove point");
+    add->setAutoDefault(false);
+    remove->setAutoDefault(false);
     QObject::connect(add, &QPushButton::clicked, curve, [=] {
         // Halfway to the next one, on the curve.
         const auto& p = curve->points();
@@ -382,6 +386,7 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
     row->addWidget(add);
     row->addWidget(remove);
     row->addStretch(1);
+    if (!q.parameter.isEmpty()) w.column->addWidget(line(q.parameter));
     w.column->addWidget(curve, 1);
     w.column->addWidget(line("Double-click adds a point, right-click or Delete removes it. The first point only moves up and down."));
     w.column->addWidget(table, 1);

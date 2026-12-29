@@ -660,7 +660,7 @@ TEST_F(CreateWindow, PartsFromTheMenu) {
     // A setting inside it belongs to it.
     ASSERT_TRUE(run(effect->child(0), "Edit curve…"));
     EXPECT_EQ(asked.title, "Pan");
-    EXPECT_EQ(asked.parameter, "0 to 1 is (distance) from 0 to 50");
+    EXPECT_EQ(asked.parameter, "The position follows the parameter (distance): 0 is 0, 1 is 50.");
     const auto layers = [&]() -> const std::vector<FevLayer>& { return document().fev().event_groups[0].subgroups[0].events[1].layers; };
     EXPECT_EQ(layers()[1].effect_envelopes[0].points.size(), 2u);
     ASSERT_TRUE(run(property("Effect: Pan"), "Mute"));
@@ -800,4 +800,128 @@ TEST_F(CreateWindow, DialogsOpen) {
     ASSERT_TRUE(again);
     EXPECT_EQ(std::get<uint32_t>((*again)[0].value), uint32_t(-3));
     EXPECT_EQ(std::get<std::string>((*again)[1].value), "t");
+}
+
+TEST(RealFmodCreate, EveryKindOfStepOnEveryProject) {
+    NEEDS_CLIENT();
+    int projects = 0, steps = 0, banks = 0;
+    for (const QString& path : clientFiles("*.fev")) {
+        ++projects;
+        SCOPED_TRACE(path.toStdString());
+        auto doc = FmodDocument::open(path);
+        const QByteArray original = doc->bytes();
+        const auto counts = [](const FevFile& f) {
+            // A few files count more than they hold.
+            auto n = fev_manifest_counts(f);
+            for (const auto& m : f.manifest) n[m.type] = m.value - n[m.type];
+            return n;
+        };
+        const auto off = counts(doc->fev());
+        EXPECT_TRUE(said(projectChanges(doc->savedProject(), doc->fev())).isEmpty());
+        // Does it, checks the file and what the program says about it, and undoes it.
+        const auto check = [&](const char* what, const std::function<void()>& change, const QString& expected) {
+            SCOPED_TRACE(what);
+            const int before = doc->undoStack().index();
+            ASSERT_NO_THROW(change());
+            const QByteArray now = doc->bytes();
+            EXPECT_NE(now, original);
+            const FevFile there = reopened(now);
+            EXPECT_TRUE(fmod_diff(fmod_tree(there), fmod_tree(doc->fev())).empty());
+            EXPECT_EQ(counts(there), off);
+            const auto list = said(projectChanges(doc->savedProject(), doc->fev()));
+            EXPECT_EQ(list.size(), 1) << list.mid(0, 8).join("\n").toStdString();
+            EXPECT_TRUE(list.value(0).startsWith(expected)) << list.value(0).toStdString();
+            while (doc->undoStack().index() > before) doc->undoStack().undo();
+            EXPECT_EQ(doc->bytes(), original);
+            doc->undoStack().redo();
+            while (doc->undoStack().canRedo()) doc->undoStack().redo();
+            EXPECT_EQ(doc->bytes(), now);
+            while (doc->undoStack().index() > before) doc->undoStack().undo();
+            ++steps;
+        };
+        const int events = int(doc->eventCount()), groups = int(doc->groupCount()), definitions = int(doc->fev().sound_definitions.size());
+        for (const int e : std::set<int>{0, events / 3, events / 2, events - 1}) {
+            if (e < 0 || e >= events) continue;
+            const FevEvent ev = doc->event(e);
+            const QString p = doc->eventPath(e), name = QString::fromStdString(ev.name);
+            check("rename event", [&] { renameEvent(*doc, e, "new name"); }, "renamed event ");
+            check("duplicate event", [&] { duplicateEvent(*doc, e); }, "created event " + p.section('/', 0, -2));
+            check("delete event", [&] { deleteEvents(*doc, {e}); }, "deleted event " + p);
+            check("new event", [&] { createEvent(*doc, 0, "new event", definitions ? 0 : -1); }, "created event ");
+            check("new layer", [&] { createLayer(*doc, e); }, "created layer ");
+            check("new parameter", [&] { createParameter(*doc, e, "new"); }, "created parameter ");
+            if (ev.layers.size() > 1) check("delete layer", [&] { deleteLayer(*doc, e, 0); }, "deleted layer ");
+            for (const auto& l : ev.layers)
+                if (!l.effect_envelopes.empty()) {
+                    const int at = int(&l - ev.layers.data());
+                    check("delete effect", [&] { deleteEffect(*doc, e, at, 0); }, {});
+                    break;
+                }
+        }
+        for (const int g : std::set<int>{0, groups / 2, groups - 1}) {
+            if (g < 0 || g >= groups) continue;
+            const bool any = !doc->group(g).events.empty() || !doc->group(g).subgroups.empty();
+            if (any) check("rename group", [&] { renameGroup(*doc, g, "new group"); }, "renamed event group ");
+            check("new group", [&] { createGroup(*doc, g, "new group"); }, "created event group ");
+        }
+        for (const int d : std::set<int>{0, definitions / 3, definitions - 1}) {
+            if (d < 0 || d >= definitions) continue;
+            const QString name = QString::fromStdString(doc->fev().sound_definitions[size_t(d)].name);
+            const auto used = definitionUsers(*doc, {d});
+            check("rename definition", [&] { renameDefinition(*doc, d, name.left(name.lastIndexOf('/') + 1) + "new name"); }, "renamed sound definition ");
+            check("duplicate definition", [&] { duplicateDefinition(*doc, d); }, "created sound definition ");
+            if (used.isEmpty()) check("delete definition", [&] { deleteDefinitions(*doc, {d}); }, "deleted sound definition " + name);
+            // Moving it leaves every event with the sounds it had.
+            std::vector<std::string> before;
+            const auto played = [&] {
+                std::vector<std::string> all;
+                for (int e = 0; e < events; ++e)
+                    for (const auto& l : doc->event(e).layers)
+                        for (const auto& s : l.sound_instances) all.push_back(doc->fev().sound_definitions.at(s.sound_definition_index).name);
+                return all;
+            };
+            before = played();
+            moveDefinitions(*doc, {d}, "/0 new folder/");
+            auto after = played();
+            for (auto& n : after)
+                if (n.starts_with("/0 new folder/")) n = name.toStdString();
+            EXPECT_EQ(before, after);
+            doc->undoStack().undo();
+        }
+        const int category = int(doc->categoryCount()) - 1;
+        if (!isFixedCategory(*doc, category)) check("rename category", [&] { renameCategory(*doc, category, "new"); }, "renamed category ");
+        check("new category", [&] { createCategory(*doc, 0, "new"); }, "created category new");
+
+        // A sound into every bank, and out again.
+        for (const auto& b : std::vector<FevBank>(doc->fev().banks)) {
+            if (doc->banks().file(b.name).isEmpty()) continue;
+            const auto samples = doc->banks().header(b.name).samples;
+            const auto a = planAddition(*doc, b.name, TEST_DATA "/tone.mp2", "New sound.wav");
+            if (a.wholeBank) continue;
+            addSound(*doc, a, {});
+            const auto checksum = [&] {
+                for (const auto& x : doc->fev().banks)
+                    if (x.name == b.name) return std::array<uint32_t, 2>{x.fsb_checksum[0], x.fsb_checksum[1]};
+                return std::array<uint32_t, 2>{};
+            };
+            auto bytes = doc->banks().bytes(b.name, checksum());
+            fsb_decrypt_any(bytes);
+            const auto fsb = fsb_parse(bytes);
+            ASSERT_EQ(fsb.samples.size(), samples.size() + 1);
+            size_t k = 0;
+            uint32_t added = 0;
+            for (uint32_t i = 0; i < fsb.samples.size(); ++i) {
+                if (doc->banks().added(b.name) == std::vector<uint32_t>{i}) { added = i; continue; }
+                EXPECT_EQ(fsb.samples[i].name, samples[k].name);
+                EXPECT_EQ(fsb.samples[i].length_samples, samples[k].length_samples);
+                ++k;
+            }
+            deleteSample(*doc, b.name, added);
+            EXPECT_EQ(doc->bytes(), original) << b.name;
+            EXPECT_FALSE(doc->banks().isChanged(b.name));
+            while (doc->undoStack().canUndo()) doc->undoStack().undo();
+            ++banks;
+        }
+    }
+    printf("  CREATE projects %d steps %d banks %d\n", projects, steps, banks);
 }

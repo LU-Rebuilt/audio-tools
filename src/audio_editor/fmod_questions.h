@@ -22,7 +22,7 @@ std::optional<std::vector<lu::assets::FevUserProperty>> askUserProperties(QWidge
                                                                           const std::vector<lu::assets::FevUserProperty>& now);
 
 struct CurveQuestion {
-    QString title, value, parameter;  // names; the parameter's with its range
+    QString title, value, parameter;  // names; `parameter` says what the curve follows
     std::vector<lu::assets::FevEffectEnvelopePoint> points;
 };
 std::optional<std::vector<lu::assets::FevEffectEnvelopePoint>> askCurve(QWidget* parent, const CurveQuestion& curve);

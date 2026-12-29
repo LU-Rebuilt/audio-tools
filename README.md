@@ -183,7 +183,10 @@ Open a `.fev`, or a folder of them: `res/audio`, or the client's own folder. The
 | Play an event | Play (F5), a slider for the distance and one for each parameter. Key off lets go of a sustain point |
 | Play a sound | Any sample of a bank, sound definition or music segment |
 | Change a setting | Double-click its value. With several events, categories or sound definitions selected (Ctrl or Shift), the change goes to all of them |
+| Create, copy, rename, move, delete | Right-click an entry of the project or of its settings, or press Edit |
+| Draw an effect's curve | Double-click the effect in the settings |
 | Replace a sound | Select it in a bank, sound definition or music segment, then Replace sound… |
+| Add a sound | Right-click a bank, then Add sound… |
 | Export a sound | Export as WAV…, with the loop marked in it |
 | Go back | Undo and redo for every change, also after saving |
 
@@ -191,19 +194,38 @@ The program decodes the banks' MPEG and PCM samples, all that LU's banks hold, b
 
 ![Changing the volume of an event, with the list of changes before saving](docs/images/audio-editor-fmod-edit.png)
 
-**What can be changed.** Values of what is there already:
+**Settings that can be changed:**
 - Events: volume, pitch and their randomization, priorities, max playbacks and what happens beyond them, 2D or 3D with all 3D settings, sound cone, speaker levels, reverb levels, fade times, spawn intensity, oneshot.
 - Parameters: range, velocity, seek speed, loop mode, key off on silence. Layers: priority. Sounds on a layer: start, length, start and loop mode, autopitch, fine tune, volume.
 - Categories: volume, pitch, max playbacks. Sound definitions: play mode, spawn times and counts, volume, pitch and their randomization, trigger delay, position randomization, and the weight of each waveform.
 
-Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: names, an event's category, user properties, effects and their curves, interactive music, reverbs, and what a bank says about itself. New events, layers and sound definitions cannot be made yet.
+Values take FMOD Designer's units and ranges. What you do not touch keeps its exact stored value, also where the window shows it rounded. Sound definitions with the same settings share them in the file; one you change gets its own. Grey values cannot be changed: interactive music, reverbs, what a bank says about itself, and the few settings of effects besides their curves, parameter and mute. Names, categories, user properties and definitions of sounds have their own commands in the menu.
+
+**Creating and arranging.** Each of these is one step to undo:
+
+![A new event with a layer and an effect, and the editor for its curve](docs/images/audio-editor-fmod-create.png)
+
+| Object | You can |
+|---|---|
+| Event groups, events | create simple and multi-track events, duplicate, rename, move to another group or up and down, delete, set the category (of several at once) and user properties |
+| Layers, sounds on them, parameters | add, duplicate (not parameters), reorder, delete; choose the sound definition, the layer's parameter and the primary one; rename parameters |
+| Effects | add volume, pitch, pan, 3D pan level, occlusion, lowpass and highpass; mute, reorder, delete; edit their curves with the mouse or as numbers. Others that a file has can be muted, moved and deleted, but their curves are only shown |
+| Sound definitions, their folders | create, duplicate, rename, move, delete; add sounds of the banks and silence, reorder them |
+| Categories | create, rename, reorder, delete. "master" and "music" have to stay |
+| Banks | create with a first sound, add sounds, delete sounds that nothing uses, take an unused bank out of the project |
+
+New objects have the settings that FMOD Designer gives them. What points to an object keeps pointing to it when it is moved or renamed. Before something in use is deleted, a list shows by what. **The game finds events by their path**, such as `Weapons/Root/Spear/Spear_Start`: an event that it uses does not play any more when it, or a group around it, is renamed, moved or deleted. A renamed or moved event keeps its GUID; a new one or a copy gets a new, random one.
+
+**Adding a sound** works like replacing one, below: an `.mp3` or `.mp2` with a constant bitrate goes in as it is. It gets the place in the bank that FMOD Designer would give it, and a new sound definition if you like. If another project in the folder uses the same bank, the program refuses, because the numbers of the samples would change for it.
+
+**With ffmpeg.** If `ffmpeg` is installed and found on the PATH, the program offers to encode a `.wav` or `.ogg` as MPEG Layer II, with the bitrate, frequency and channels that most sounds of the bank have, or others you choose. The bank then stays small. Nothing else needs ffmpeg, and it does not come with the program.
 
 **Replacing a sound.** The sample keeps its name and place, so everything that plays it plays the new sound. Before it goes in, the program lists what differs in channels, frequency, length and encoding, and which events, sound definitions and music segments use it. The lengths that the project notes follow. FMOD cannot play MPEG and PCM in one bank, and all banks of 1.10.64 are MPEG, so the kind of file matters:
 - `.mp3` and `.mp2` with a constant bitrate go in as they are, without encoding them again, and the rest of the bank stays as it is. This is the best choice for nearly every bank. `ffmpeg -i sound.wav -b:a 192k sound.mp2` makes one from a `.wav`.
-- `.wav`, `.ogg` and other `.mp3` files become 16-bit PCM. In an MPEG bank all other samples then have to become PCM too. They sound the same, but the bank gets about 5 to 10 times as large. The program asks first, and refuses above 1 GB.
+- `.wav`, `.ogg` and other `.mp3` files become 16-bit PCM. Without ffmpeg, or if you choose so, all other samples of an MPEG bank then have to become PCM too. They sound the same, but the bank gets about 5 to 10 times as large. The program asks first, and refuses above 1 GB.
 - A loop marked in a `.wav` is used. Encoders put some silence before the sound of an `.mp3` or `.mp2`, so a loop made from one can have a gap.
 
-**Saving.** Only files that changed are written: the `.fev`, and each bank with a new sound. A list shows them first with every change, and warns when they are in a game folder. The first time a file is overwritten, the old one stays beside it as `NAME.before-edits.fev` or `.fsb`. The program writes everything beside the old files, reads it back and compares it, and only then puts it in their place; if anything fails, the old files stay. Encrypted banks stay encrypted. A project you did not edit saves byte for byte. In another folder, Save as writes the banks that did not change only if you ask for it. A write-protected file is not overwritten: a client's files often are.
+**Saving.** Only files that changed are written: the `.fev`, and each bank with a new sound. A list shows them first with every change: what was created, deleted, renamed and moved, then settings and sounds. What only follows from those is in closed parts of the list. It warns when the files are in a game folder. The first time a file is overwritten, the old one stays beside it as `NAME.before-edits.fev` or `.fsb`. The program writes everything beside the old files, reads it back and compares it, and only then puts it in their place; if anything fails, the old files stay. Encrypted banks stay encrypted. A project you did not edit saves byte for byte. In another folder, Save as writes the banks that did not change only if you ask for it. A write-protected file is not overwritten: a client's files often are.
 
 **What an event plays.** Its layers, each sound where the parameter reaches it; the play mode and weights of sound definitions, with "don't play"; volume and pitch of event, category, definition and sound, with their chance; loops, delays and spawning; fades and crossfades; volume and pitch curves; the volume over the distance.
 
@@ -259,7 +281,7 @@ cmake -B build -DFETCHCONTENT_SOURCE_DIR_LU_ASSETS=/path/to/local/lu-assets
 - `LU_CLIENT_DIR=<client root>`: every bank of `res/audio` rebuilds byte-identical with `fmod_extract --verify`, the NDAudio tables match the client's FEVs and round-trip through JSON, and `fdp_export` writes a project for `UI.fev`.
 - `LU_DOWNGRADE_DIR=<folder of Designer 4.36+ FEVs>`: `fev_downgrade --dir` converts every file.
 - `LU_SEQ_DIR=<a client's res/audio/scripts>`: every `.seq` saves byte for byte and plays.
-- `LU_FMOD_DIR=<a client's res/audio>`: every sample of every `.fsb` decodes, every `.fev` writes back byte for byte, and every event plays, without a device. An event that stays silent must have a reason in its data. On copies, every setting of every object is changed and undone, and one sound of every bank is replaced with PCM, `.mp2` and `.mp3`, saved and read again; what was not changed must be the same. This takes minutes: `LU_FMOD_PART=2/3` runs the second of three parts, so that they can run side by side, and `LU_FMOD_LOG=<file>` gets a line about each event.
+- `LU_FMOD_DIR=<a client's res/audio>`: every sample of every `.fsb` decodes, every `.fev` writes back byte for byte, and every event plays, without a device. An event that stays silent must have a reason in its data. On copies, every setting of every object is changed and undone, and one sound of every bank is replaced with PCM, `.mp2` and `.mp3`, saved and read again; what was not changed must be the same. Objects of every kind are created, renamed, moved and deleted in every project, and a sound is added to every bank and taken out again. This takes minutes: `LU_FMOD_PART=2/3` runs the second of three parts, so that they can run side by side, and `LU_FMOD_LOG=<file>` gets a line about each event.
 
 `LU_AUDIO_OUTPUT=none` lets the LU Audio Editor run in silence, on a machine without a sound device.
 
