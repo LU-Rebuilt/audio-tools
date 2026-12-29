@@ -10,6 +10,7 @@
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QLabel>
 #include <QTimer>
 #include <QUndoStack>
 
@@ -181,7 +182,14 @@ TEST_F(Create, Parameters) {
 
 TEST_F(Create, Effects) {
     const auto& types = fev_effect_types();
+    const auto type = [&](const char* name) {
+        for (size_t t = 0; t < types.size(); ++t)
+            if (std::string(types[t].name) == name) return int(t);
+        throw std::runtime_error(name);
+    };
+    EXPECT_EQ(fails([&] { createEffect(*doc, 1, 0, type("Pan"), 0); }), "Pan is for events in 2D, and this one is in 3D.");
     for (size_t t = 1; t < types.size(); ++t) {
+        if (types[t].only == 2) continue;
         if (std::string(types[t].name) == "FMOD Lowpass Simple") {
             fails([&] { createEffect(*doc, 1, 0, int(t), 0); });  // is there
             continue;
@@ -189,32 +197,108 @@ TEST_F(Create, Effects) {
         const size_t before = ev(1).layers[0].effect_envelopes.size();
         step([&] { createEffect(*doc, 1, 0, int(t), 0); });
         EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), before + types[t].curves.size());
+        for (size_t v = before; v < ev(1).layers[0].effect_envelopes.size(); ++v) EXPECT_EQ(fixedCurve(*doc, 1, 0, int(v)), "");
+        EXPECT_EQ(said(projectChanges(doc->savedProject(), doc->fev())), QStringList{QString("created effect Root/Effects/Hum / layer 1 / effect ") + types[t].name});
+        doc->undoStack().undo();
     }
-    // Volume, Lowpass, Pitch, Pan, Pan Level, Occlusion (2), Highpass (2)
+    for (const char* name : {"Pitch", "3D Pan Level", "Occlusion", "FMOD Highpass"}) createEffect(*doc, 1, 0, type(name), 0);
+    // Volume, Lowpass, Pitch, Pan Level, Occlusion (2), Highpass (2)
     step([&] { setCurve(*doc, 1, 0, 2, {{0, 0.5f, FevCurveShape::LINEAR}, {0.25f, 0.75f, FevCurveShape::LOG}, {1, 0, FevCurveShape::FLAT_ENDED}}); });
     EXPECT_EQ(ev(1).layers[0].effect_envelopes[2].points.size(), 3u);
-    step([&] { setEffectMuted(*doc, 1, 0, 6, true); });
-    EXPECT_TRUE(ev(1).layers[0].effect_envelopes[5].envelope_flags & 1);
-    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 6, -1); });
-    EXPECT_EQ(ev(1).layers[0].effect_envelopes[4].envelope_flags, 0x2005u);
-    EXPECT_EQ(ev(1).layers[0].effect_envelopes[5].parent_envelope_index, 4);
-    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 5, 1); });
-    step([&] { deleteEffect(*doc, 1, 0, 6); });
-    EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), 7u);
-    EXPECT_EQ(ev(1).parameters[0].envelope_count, 7u);
+    step([&] { setEffectMuted(*doc, 1, 0, 5, true); });
+    EXPECT_TRUE(ev(1).layers[0].effect_envelopes[4].envelope_flags & 1);
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 5, -1); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[3].envelope_flags, 0x2005u);
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[4].parent_envelope_index, 3);
+    step([&] { moveBy(*doc, {FmodPlace::Event, 1, 0}, "effect", 4, 1); });
+    step([&] { deleteEffect(*doc, 1, 0, 5); });
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes.size(), 6u);
+    EXPECT_EQ(ev(1).parameters[0].envelope_count, 6u);
+    // Frequencies go by octaves or evenly.
+    EXPECT_EQ(ev(1).layers[0].effect_envelopes[4].enabled, 1);
+    doc->undoStack().clear();
+    const FevFile was = doc->fev();
+    step([&] { setCurveScale(*doc, 1, 0, 4, false); });
+    EXPECT_EQ(said(projectChanges(was, doc->fev())), QStringList{"Root/Effects/Hum / layer 1 / effect FMOD Highpass: Cutoff frequency: scale by octaves > even"});
+    fails([&] { setCurveScale(*doc, 1, 0, 5, true); });  // the resonance
     fails([&] { setCurve(*doc, 1, 0, 0, {}); });
     fails([&] { setCurve(*doc, 1, 0, 0, {{0.5f, 1}}); });
     fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}, {0.5f, 2}}); });
     fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}, {0.5f, 1}, {0.4f, 1}}); });
 }
 
-TEST_F(Create, CurvesOfUncertainMeaningStay) {
+TEST_F(Create, CurvesThatFmodDoesNotHaveStay) {
     FevFile f = project();
-    f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[0].envelope_flags = 0x1004;  // Spawn Intensity
+    auto& strange = f.event_groups[0].subgroups[0].events[1].layers[0].effect_envelopes[0];
+    strange.envelope_flags = 4;
+    strange.name = "A plugin of its own";
     load(f);
     EXPECT_FALSE(fixedCurve(*doc, 1, 0, 0).isEmpty());
     EXPECT_TRUE(fixedCurve(*doc, 1, 0, 1).isEmpty());
     fails([&] { setCurve(*doc, 1, 0, 0, {{0, 1}}); });
+}
+
+TEST_F(Create, OscillatorsAndProgrammerSounds) {
+    const auto text = [&] { return said(projectChanges(doc->savedProject(), doc->fev())); };
+    step([&] { createOscillator(*doc, 1, FevOscillatorType::SQUARE, 220); });
+    EXPECT_EQ(doc->shown(), (FmodPlace{FmodPlace::Definition, 1, 2}));
+    EXPECT_EQ(text(), QStringList{"created waveform sound definition /a/Both / waveform oscillator"});
+    const FevFile was = doc->fev();
+    const FmodPlace tone{FmodPlace::Definition, 1, 2};
+    ASSERT_EQ(doc->set({tone}, setting("waveform", "frequency"), 1000), "");
+    ASSERT_EQ(doc->set({tone}, setting("waveform", "shape"), 4), "");
+    EXPECT_EQ(said(projectChanges(was, doc->fev())), (QStringList{"sound definition /a/Both / waveform oscillator: Shape square > triangle",
+                                                                   "sound definition /a/Both / waveform oscillator: Frequency 220 Hz > 1000 Hz"}));
+    // A file has no shape.
+    EXPECT_FALSE(doc->value({FmodPlace::Definition, 1, 0}, setting("waveform", "shape")));
+    EXPECT_TRUE(doc->value({FmodPlace::Definition, 1, 0}, setting("waveform", "weight")));
+    doc->undoStack().setIndex(0);
+    // An event that plays one of the game's sounds is no simple one, until it no longer does.
+    EXPECT_EQ(ev(0).event_type, FevEventType::SIMPLE);
+    step([&] { createProgrammerSound(*doc, 0); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::COMPLEX);
+    EXPECT_EQ(text(), QStringList{"created waveform sound definition /a/Flat / waveform programmer sound"});
+    step([&] { deleteWaveform(*doc, 0, 1); });
+    EXPECT_EQ(ev(0).event_type, FevEventType::SIMPLE);
+    EXPECT_EQ(doc->bytes(), original);
+}
+
+TEST_F(Create, ReverbDefinitions) {
+    const auto& all = doc->fev().reverb_definitions;
+    const auto text = [&] { return said(projectChanges(doc->savedProject(), doc->fev())); };
+    EXPECT_EQ(step([&] { createReverb(*doc, "Hall", 8); }), QStringList{"+reverb Hall"});
+    EXPECT_EQ(doc->shown(), (FmodPlace{FmodPlace::Reverb, 0}));
+    EXPECT_EQ(all[0].decay_time, 3.92f);
+    EXPECT_EQ(text(), QStringList{"created reverb definition Hall"});
+    fails([&] { createReverb(*doc, "hall", 1); });
+    fails([&] { createReverb(*doc, "", 1); });
+    step([&] { duplicateReverb(*doc, 0); });
+    EXPECT_EQ(all[1].name, "Hall 2");
+    step([&] { createReverb(*doc, "Cave", 9); });
+
+    const FevFile was = doc->fev();
+    const auto since = [&] { return said(projectChanges(was, doc->fev())); };
+    const int here = doc->undoStack().index();
+    step([&] { renameReverb(*doc, 2, "Den"); });
+    EXPECT_EQ(since(), QStringList{"renamed reverb definition Den from Cave"});
+    step([&] { ASSERT_EQ(doc->set({{FmodPlace::Reverb, 2}}, setting("reverb", "room LF"), -500), ""); });
+    EXPECT_EQ(all[2].room_lf_b, -500);  // the file has it twice
+    EXPECT_TRUE(doc->undoStack().command(doc->undoStack().index() - 1)->text() == "Room LF");
+    doc->undoStack().setIndex(here);
+    step([&] { setReverbPreset(*doc, 1, 1); });
+    EXPECT_EQ(all[1].name, "Hall 2");
+    EXPECT_EQ(all[1].decay_time, 1.49f);
+    EXPECT_TRUE(since().contains("reverb Hall 2: Decay time 3.92 s > 1.49 s"));
+    EXPECT_FALSE(since().join(" ").contains("environment"));  // no setting of Designer's
+    doc->undoStack().setIndex(here);
+    step([&] { moveBy(*doc, {FmodPlace::Reverb, 2}, {}, -1, -1); });
+    EXPECT_EQ(all[1].name, "Cave");
+    EXPECT_EQ(since(), QStringList{"moved reverb definition (all)"});
+    EXPECT_FALSE(canMoveBy(*doc, {FmodPlace::Reverb, 0}, {}, -1, -1));
+    EXPECT_FALSE(canMoveBy(*doc, {FmodPlace::Reverb, -1}, {}, -1, 1));
+    doc->undoStack().setIndex(here);
+    step([&] { deleteReverb(*doc, 0); });
+    EXPECT_EQ(since(), QStringList{"deleted reverb definition Hall"});
 }
 
 TEST_F(Create, SoundDefinitions) {
@@ -571,9 +655,12 @@ TEST_F(CreateWindow, PartsFromTheMenu) {
     choice = "/a/Flat";
     ASSERT_TRUE(run(property("Layer 2"), "Add sound…"));
     ASSERT_TRUE(property("Sound: /a/Flat"));
-    choice = "Pan";
+    choice = "3D Pan Level";
     ASSERT_TRUE(run(property("Layer 2"), "Add effect…"));
-    auto* effect = property("Effect: Pan");
+    EXPECT_TRUE(list.contains("FMOD Chorus"));
+    EXPECT_FALSE(list.contains("Pan"));            // only of events in 2D
+    EXPECT_FALSE(list.contains("FMOD IT Echo"));   // Designer does not have it
+    auto* effect = property("Effect: 3D Pan Level");
     ASSERT_TRUE(effect);
     CurveQuestion asked;
     view()->askCurve = [&](const CurveQuestion& q) {
@@ -584,13 +671,29 @@ TEST_F(CreateWindow, PartsFromTheMenu) {
     };
     // A setting inside it belongs to it.
     ASSERT_TRUE(run(effect->child(0), "Edit curve…"));
-    EXPECT_EQ(asked.title, "Pan");
+    EXPECT_EQ(asked.title, "3D Pan Level");
     EXPECT_EQ(asked.parameter, "The position follows the parameter (distance): 0 is 0, 1 is 50.");
     const auto layers = [&]() -> const std::vector<FevLayer>& { return document().fev().event_groups[0].subgroups[0].events[1].layers; };
     EXPECT_EQ(layers()[1].effect_envelopes[0].points.size(), 2u);
-    ASSERT_TRUE(run(property("Effect: Pan"), "Mute"));
+    ASSERT_TRUE(run(property("Effect: 3D Pan Level"), "Mute"));
     EXPECT_TRUE(layers()[1].effect_envelopes[0].envelope_flags & 1);
-    ASSERT_TRUE(run(property("Effect: Pan"), "Delete effect"));
+    EXPECT_FALSE(run(property("Effect: 3D Pan Level"), "Even steps"));
+    ASSERT_TRUE(run(property("Effect: 3D Pan Level"), "Delete effect"));
+    // Each curve of an effect says what it is for, in its unit.
+    choice = "FMOD Chorus";
+    ASSERT_TRUE(run(property("Layer 2"), "Add effect…"));
+    ASSERT_TRUE(run(property("Effect: FMOD Chorus: Delay"), "Edit curve…"));
+    EXPECT_EQ(asked.title, "FMOD Chorus: Delay");
+    EXPECT_EQ(asked.value, "Delay (ms)");
+    EXPECT_FLOAT_EQ(float(asked.shown(asked.points[0].value)), 40);
+    ASSERT_TRUE(run(property("Effect: FMOD Chorus: Rate"), "Delete effect"));
+    EXPECT_TRUE(layers()[1].effect_envelopes.empty());
+    choice = "FMOD Highpass";
+    ASSERT_TRUE(run(property("Layer 2"), "Add effect…"));
+    ASSERT_TRUE(run(property("Effect: FMOD Highpass: Cutoff frequency"), "Even steps"));
+    EXPECT_EQ(layers()[1].effect_envelopes[0].enabled, 0);
+    ASSERT_TRUE(run(property("Effect: FMOD Highpass: Cutoff frequency"), "Steps of octaves"));
+    ASSERT_TRUE(run(property("Effect: FMOD Highpass: Resonance"), "Delete effect"));
     choice = "Layer 1";
     ASSERT_TRUE(run(property("Sound: /a/Flat"), "Move to layer…"));
     EXPECT_EQ(layers()[0].sound_instances.size(), 2u);
@@ -601,6 +704,47 @@ TEST_F(CreateWindow, PartsFromTheMenu) {
     ASSERT_TRUE(run(property("Parameter: (distance)"), "Delete parameter"));
     EXPECT_EQ(list.size(), 3);
     EXPECT_TRUE(document().fev().event_groups[0].subgroups[0].events[1].parameters.empty());
+}
+
+TEST_F(CreateWindow, TonesGameSoundsAndReverbsFromTheMenu) {
+    const auto& f = document().fev();
+    choice = "saw up";
+    ASSERT_TRUE(run("Sound definitions", "Flat", "Add oscillator…"));
+    EXPECT_EQ(current(), "oscillator");
+    ASSERT_TRUE(property("Frequency"));
+    EXPECT_EQ(property("Frequency")->text(1), "440 Hz");
+    EXPECT_EQ(property("Shape")->text(1), "saw up");
+    EXPECT_TRUE(property("Shape")->flags() & Qt::ItemIsEditable);
+    ASSERT_TRUE(run("Sound definitions", "Flat", "Add programmer sound"));
+    EXPECT_TRUE(warning.contains("The game has to hand FMOD the sound"));
+    EXPECT_EQ(current(), "programmer sound");
+    ASSERT_TRUE(property("Sound"));
+    EXPECT_TRUE(property("Sound")->text(1).startsWith("whatever the game hands to FMOD"));
+    // The event that plays it says so as well.
+    view()->tree()->setCurrentItem(item("Events", "Bang"));
+    EXPECT_TRUE(view()->findChild<QLabel*>("Notes")->text().contains("the game supplies it"));
+
+    auto* top = item("Reverb definitions", "Reverb definitions (0)");
+    ASSERT_TRUE(top);
+    choice = "Cave";
+    name = "Deep";
+    ASSERT_TRUE(run(top, "New reverb definition…"));
+    EXPECT_EQ(offered, "Cave");
+    EXPECT_EQ(current(), "Deep");
+    EXPECT_EQ(property("Decay time")->text(1), "2.91 s");
+    EXPECT_EQ(property("Room")->text(1), "-1000 mB");
+    EXPECT_TRUE(view()->findChild<QLabel*>("Hint")->text().contains("only heard when the game asks"));
+    choice = "Room";
+    ASSERT_TRUE(run(view()->tree()->currentItem(), "Preset…"));
+    EXPECT_EQ(property("Decay time")->text(1), "0.4 s");
+    name = "Small";
+    ASSERT_TRUE(run(view()->tree()->currentItem(), "Rename…"));
+    EXPECT_EQ(f.reverb_definitions.at(0).name, "Small");
+    ASSERT_TRUE(run(view()->tree()->currentItem(), "Duplicate"));
+    ASSERT_TRUE(run(view()->tree()->currentItem(), "Move up"));
+    EXPECT_EQ(f.reverb_definitions.at(0).name, "Small 2");
+    ASSERT_TRUE(run(view()->tree()->currentItem(), "Delete"));
+    EXPECT_EQ(f.reverb_definitions.size(), 1u);
 }
 
 TEST_F(CreateWindow, DefinitionsAndSoundsFromTheMenu) {
@@ -804,9 +948,22 @@ TEST(RealFmodCreate, EveryKindOfStepOnEveryProject) {
                 if (!l.effect_envelopes.empty()) {
                     const int at = int(&l - ev.layers.data());
                     check("delete effect", [&] { deleteEffect(*doc, e, at, 0); }, {});
+                    for (size_t v = 0; v < l.effect_envelopes.size(); ++v) EXPECT_EQ(fixedCurve(*doc, e, at, int(v)), "");
                     break;
                 }
         }
+        // Every effect that the first event with a parameter can have.
+        for (int e = 0; e < events; ++e) {
+            if (doc->event(e).parameters.empty() || doc->event(e).layers.empty()) continue;
+            const auto all = doc->event(e).layers[0].effect_envelopes;  // a copy: each step reads the project anew
+            for (int t = 0; t < int(fev_effect_types().size()); ++t) {
+                const std::string type = fev_effect_types()[size_t(t)].name;
+                if (!wrongEffect(doc->event(e), t).isEmpty() || std::any_of(all.begin(), all.end(), [&](const auto& v) { return fev_effect_name(v, all) == type; })) continue;
+                check(type.c_str(), [&] { createEffect(*doc, e, 0, t, 0); }, "created effect ");
+            }
+            break;
+        }
+        check("new reverb", [&] { createReverb(*doc, "new", 5); }, "created reverb definition new");
         for (const int g : std::set<int>{0, groups / 2, groups - 1}) {
             if (g < 0 || g >= groups) continue;
             const bool any = !doc->group(g).events.empty() || !doc->group(g).subgroups.empty();
@@ -819,6 +976,8 @@ TEST(RealFmodCreate, EveryKindOfStepOnEveryProject) {
             const auto used = definitionUsers(*doc, {d});
             check("rename definition", [&] { renameDefinition(*doc, d, name.left(name.lastIndexOf('/') + 1) + "new name"); }, "renamed sound definition ");
             check("duplicate definition", [&] { duplicateDefinition(*doc, d); }, "created sound definition ");
+            check("oscillator", [&] { createOscillator(*doc, d, FevOscillatorType::NOISE, 440); }, "created waveform ");
+            check("programmer sound", [&] { createProgrammerSound(*doc, d); }, "created waveform ");
             if (used.isEmpty()) check("delete definition", [&] { deleteDefinitions(*doc, {d}); }, "deleted sound definition " + name);
             // Moving it leaves every event with the sounds it had.
             std::vector<std::string> before;

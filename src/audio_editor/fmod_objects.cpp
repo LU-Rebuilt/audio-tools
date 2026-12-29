@@ -388,6 +388,7 @@ template <class List> void swapWith(List& list, int place, int by) { std::swap(l
 bool canMoveBy(const FmodDocument& doc, const FmodPlace& p, const QString& kind, int effect, int by) {
     auto fits = [&](size_t n, size_t place) { return by < 0 ? place > 0 && place < n : place + 1 < n; };
     FevFile& fev = const_cast<FevFile&>(doc.fev());  // only looked at
+    if (p.kind == FmodPlace::Reverb && p.index < 0) return false;
     if (kind == "layer") return fits(doc.event(p.index).layers.size(), size_t(p.part));
     if (kind == "parameter") return fits(doc.event(p.index).parameters.size(), size_t(p.part));
     if (kind == "sound") return fits(doc.event(p.index).layers.at(size_t(p.part)).sound_instances.size(), size_t(p.sound));
@@ -397,6 +398,7 @@ bool canMoveBy(const FmodDocument& doc, const FmodPlace& p, const QString& kind,
         return fits(all.size(), size_t(std::find(all.begin(), all.end(), fev_effect_envelopes(l, size_t(effect)).front()) - all.begin()));
     }
     if (p.kind == FmodPlace::Definition && p.part >= 0) return fits(fev.sound_definitions.at(size_t(p.index)).waveforms.size(), size_t(p.part));
+    if (p.kind == FmodPlace::Reverb) return fits(fev.reverb_definitions.size(), size_t(p.index));
     if (p.kind == FmodPlace::Event) {
         const auto e = eventsOf(fev).at(size_t(p.index));
         return fits(e.group->events.size(), e.place);
@@ -431,6 +433,10 @@ void moveBy(FmodDocument& doc, const FmodPlace& p, const QString& kind, int effe
             }
             fev_tidy_event(e);
             return p;
+        }
+        if (p.kind == FmodPlace::Reverb) {
+            swapWith(fev.reverb_definitions, p.index, by);
+            return at(p.kind, p.index + by);
         }
         if (p.kind == FmodPlace::Definition) {
             swapWith(fev.sound_definitions.at(size_t(p.index)).waveforms, p.part, by);
@@ -569,7 +575,14 @@ void deleteSound(FmodDocument& doc, int event, int layer, int sound) {
     editEvent(doc, "Delete sound", event, [&](FevEvent& e) { takeOut(e.layers.at(size_t(layer)).sound_instances, size_t(sound)); });
 }
 
+QString wrongEffect(const FevEvent& e, int type) {
+    const auto& t = fev_effect_types().at(size_t(type));
+    const int now = e.threed_flags.mode_3d ? 3 : 2;
+    return t.only && t.only != now ? QString("%1 is for events in %2D, and this one is in %3D.").arg(t.name).arg(t.only).arg(now) : QString();
+}
+
 void createEffect(FmodDocument& doc, int event, int layer, int type, int parameter) {
+    need(wrongEffect(doc.event(event), type));
     const auto& t = fev_effect_types().at(size_t(type));
     editEvent(doc, QString("Add effect ") + t.name, event, [&](FevEvent& e) {
         const auto& all = e.layers.at(size_t(layer)).effect_envelopes;
@@ -601,10 +614,10 @@ void setEffectMuted(FmodDocument& doc, int event, int layer, int envelope, bool 
 
 QString fixedCurve(const FmodDocument& doc, int event, int layer, int envelope) {
     const auto& all = doc.event(event).layers.at(size_t(layer)).effect_envelopes;
-    const std::string name = fev_effect_name(all.at(size_t(envelope)), all);
-    for (const auto& t : fev_effect_types())
-        if (name == t.name) return {};
-    return "What the values of this effect mean is not certain, so they are only shown.";
+    const auto& v = all.at(size_t(envelope));
+    if (!fev_effect_type(v, all)) return "FMOD 4.32 has no such effect, so its values are only shown.";
+    if (!fev_effect_curve(v, all)) return "FMOD Designer has no such curve for this effect, so its values are only shown.";
+    return {};
 }
 
 void setCurve(FmodDocument& doc, int event, int layer, int envelope, const std::vector<FevEffectEnvelopePoint>& points) {
@@ -621,6 +634,16 @@ void setCurve(FmodDocument& doc, int event, int layer, int envelope, const std::
         auto& v = e.layers.at(size_t(layer)).effect_envelopes.at(size_t(envelope));
         v.points = points;
         v.point_indices.clear();
+    });
+}
+
+void setCurveScale(FmodDocument& doc, int event, int layer, int envelope, bool octaves) {
+    const auto& all = doc.event(event).layers.at(size_t(layer)).effect_envelopes;
+    const auto* curve = fev_effect_curve(all.at(size_t(envelope)), all);
+    if (!curve || !curve->octaves) throw failure("This curve can only go evenly.");
+    editEvent(doc, octaves ? "Curve by octaves" : "Even curve", event, [&](FevEvent& e) {
+        auto& v = e.layers.at(size_t(layer)).effect_envelopes.at(size_t(envelope));
+        v.enabled = octaves ? 1 : 0;
     });
 }
 
@@ -784,10 +807,66 @@ void createWaveform(FmodDocument& doc, int definition, const std::string& bank, 
 
 void createSilence(FmodDocument& doc, int definition) { addWaveform(doc, definition, fev_new_silence(), "Add silence"); }
 
+void createOscillator(FmodDocument& doc, int definition, FevOscillatorType shape, double hertz) {
+    addWaveform(doc, definition, fev_new_oscillator(shape, float(hertz)), "Add oscillator");
+}
+
+void createProgrammerSound(FmodDocument& doc, int definition) { addWaveform(doc, definition, fev_new_programmer_sound(), "Add programmer sound"); }
+
 void deleteWaveform(FmodDocument& doc, int definition, int waveform) {
     doc.edit("Delete waveform", at(FmodPlace::Definition, definition, waveform), [&](FevFile& fev) {
         takeOut(fev.sound_definitions.at(size_t(definition)).waveforms, size_t(waveform));
         return at(FmodPlace::Definition, definition);
+    });
+}
+
+// ── reverb definitions ──────────────────────────────────────────────────────
+
+void createReverb(FmodDocument& doc, const QString& name, int preset) {
+    need(wrongName(name));
+    doc.edit("New reverb definition " + name, {}, [&](FevFile& fev) {
+        auto r = fev_new_reverb(name.toStdString(), fev_reverb_presets().at(size_t(preset)));
+        needFree(fev.reverb_definitions, r.name, "a reverb definition");
+        fev.reverb_definitions.push_back(std::move(r));
+        return at(FmodPlace::Reverb, int(fev.reverb_definitions.size()) - 1);
+    });
+}
+
+void renameReverb(FmodDocument& doc, int reverb, const QString& name) {
+    need(wrongName(name));
+    const auto here = at(FmodPlace::Reverb, reverb);
+    doc.edit("Rename reverb definition to " + name, here, [&](FevFile& fev) {
+        auto& r = fev.reverb_definitions.at(size_t(reverb));
+        needFree(fev.reverb_definitions, name.toStdString(), "a reverb definition", &r);
+        r.name = name.toStdString();
+        return here;
+    });
+}
+
+void duplicateReverb(FmodDocument& doc, int reverb) {
+    doc.edit("Duplicate reverb definition", at(FmodPlace::Reverb, reverb), [&](FevFile& fev) {
+        auto& all = fev.reverb_definitions;
+        auto r = all.at(size_t(reverb));
+        r.name = copyName(r.name, [&](const std::string& n) { return taken(all, n); });
+        all.insert(all.begin() + reverb + 1, std::move(r));
+        return at(FmodPlace::Reverb, reverb + 1);
+    });
+}
+
+void setReverbPreset(FmodDocument& doc, int reverb, int preset) {
+    const auto here = at(FmodPlace::Reverb, reverb);
+    const auto& p = fev_reverb_presets().at(size_t(preset));
+    doc.edit("Reverb preset " + text(p.name), here, [&](FevFile& fev) {
+        auto& r = fev.reverb_definitions.at(size_t(reverb));
+        r = fev_new_reverb(r.name, p);
+        return here;
+    });
+}
+
+void deleteReverb(FmodDocument& doc, int reverb) {
+    doc.edit("Delete reverb definition", at(FmodPlace::Reverb, reverb), [&](FevFile& fev) {
+        takeOut(fev.reverb_definitions, size_t(reverb));
+        return FmodPlace{};
     });
 }
 

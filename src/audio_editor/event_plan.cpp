@@ -2,6 +2,8 @@
 
 #include "fmod_document.h"
 
+#include "fmod/fev/fev_edit.h"
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -21,12 +23,8 @@ void once(QStringList& list, const QString& text) {
 }
 
 QString effectName(const FevLayer& layer, const FevEffectEnvelope& e) {
-    if (!e.name.empty()) return QString::fromStdString(e.name);
-    if (const QString target = effectTarget(e.envelope_flags); !target.isEmpty()) return target;
-    if (e.parent_envelope_index >= 0 && size_t(e.parent_envelope_index) < layer.effect_envelopes.size())
-        if (const auto& parent = layer.effect_envelopes[size_t(e.parent_envelope_index)]; !parent.name.empty())
-            return QString::fromStdString(parent.name);
-    return "without a name";
+    const std::string name = fev_effect_name(e, layer.effect_envelopes);
+    return name.empty() ? "without a name" : QString::fromStdString(name);
 }
 
 const QString kScattered = "3D position randomization: each sound starts at a place of its own around the event.";
@@ -163,16 +161,6 @@ void addDefinition(FmodDocument& doc, const FevSoundInstance& instance, EventSou
 }
 
 } // namespace
-
-QString effectTarget(uint32_t flags) {
-    static constexpr std::pair<uint32_t, const char*> targets[] = {
-        {0x8, "Volume"}, {0x10, "Pitch"}, {0x20, "Pan"}, {0x40, "Time offset"}, {0x80, "Surround pan"},
-        {0x100, "3D Speaker spread"}, {0x200, "Reverb Level"}, {0x400, "3D Pan Level"}, {0x800, "Reverb Balance"},
-        {0x1000, "Spawn Intensity"}, {0x2000, "Occlusion"}};
-    for (const auto& [bit, name] : targets)
-        if (flags & bit) return name;
-    return flags & 0xffff0000u ? "Channel Mix" : QString();
-}
 
 double EventCurve::at(double x) const {
     if (points.empty()) return 1;

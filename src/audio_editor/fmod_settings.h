@@ -21,13 +21,14 @@ struct FmodObject {
     lu::assets::FevSoundDefinition* definition = nullptr;
     lu::assets::FevSoundDefinitionConfig* config = nullptr;  // the definition's
     int part = -1, sound = -1;
+    lu::assets::FevReverbDefinition* reverb = nullptr;
     lu::assets::FdpMusic* music = nullptr;                   // for its own settings
     lu::assets::FdpMusicTheme* theme = nullptr;
     lu::assets::FdpMusicSegment* segment = nullptr;
     lu::assets::FdpMusicLink* link = nullptr;
 };
 
-enum class Unit { Text, Gain, Loss, Octaves, Decibels, Ms, Seconds, Degrees, Hertz, Choice };
+enum class Unit { Text, Gain, Loss, Octaves, Decibels, Ms, Seconds, Degrees, Hertz, Millibels, Percent, Choice };
 
 struct Setting {
     QString kind, field;  // of lu-assets' fmod_tree(); a few settings are bits of a field there

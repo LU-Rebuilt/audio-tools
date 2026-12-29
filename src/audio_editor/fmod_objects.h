@@ -63,6 +63,10 @@ void deleteEffect(FmodDocument& doc, int event, int layer, int envelope);
 void setEffectParameter(FmodDocument& doc, int event, int layer, int envelope, int parameter);
 void setEffectMuted(FmodDocument& doc, int event, int layer, int envelope, bool muted);
 void setCurve(FmodDocument& doc, int event, int layer, int envelope, const std::vector<lu::assets::FevEffectEnvelopePoint>& points);
+// Whether a frequency's curve goes evenly from the lowest to the highest, or by octaves.
+void setCurveScale(FmodDocument& doc, int event, int layer, int envelope, bool octaves);
+// Why the layers of an event cannot have an effect of this type, or nothing.
+QString wrongEffect(const lu::assets::FevEvent& event, int type);
 // Why this program does not change a curve, or nothing.
 QString fixedCurve(const FmodDocument& doc, int event, int layer, int envelope);
 
@@ -81,6 +85,8 @@ QStringList definitionUsers(const FmodDocument& doc, const QList<int>& definitio
 
 void createWaveform(FmodDocument& doc, int definition, const std::string& bank, uint32_t sample);
 void createSilence(FmodDocument& doc, int definition);
+void createOscillator(FmodDocument& doc, int definition, lu::assets::FevOscillatorType shape, double hertz);
+void createProgrammerSound(FmodDocument& doc, int definition);  // the game supplies it
 void deleteWaveform(FmodDocument& doc, int definition, int waveform);
 // A waveform playing a sample of a bank, with the length and file name the project notes.
 lu::assets::FevWaveform waveformFor(FmodDocument& doc, const std::string& bank, uint32_t sample);
@@ -100,6 +106,15 @@ bool inMaster(const FmodDocument& doc, int event);
 // "master" and "music" have to stay as they are: FMOD Designer does not let go of them either.
 bool isFixedCategory(const FmodDocument& doc, int category);
 QStringList categoryUsers(const FmodDocument& doc, int category);
+
+// ── reverb definitions ──────────────────────────────────────────────────────
+
+// `preset`: place in fev_reverb_presets().
+void createReverb(FmodDocument& doc, const QString& name, int preset);
+void renameReverb(FmodDocument& doc, int reverb, const QString& name);
+void duplicateReverb(FmodDocument& doc, int reverb);
+void setReverbPreset(FmodDocument& doc, int reverb, int preset);  // its settings; it keeps its name
+void deleteReverb(FmodDocument& doc, int reverb);
 
 // ── banks and samples ───────────────────────────────────────────────────────
 

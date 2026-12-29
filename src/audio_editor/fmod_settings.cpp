@@ -21,6 +21,8 @@ FevEvent& event(const FmodObject& o) { return *o.event; }
 FevEventCategory& category(const FmodObject& o) { return *o.category; }
 FevSoundDefinitionConfig& config(const FmodObject& o) { return *o.config; }
 FevWaveform& waveform(const FmodObject& o) { return o.definition->waveforms.at(size_t(o.part)); }
+FevOscillatorParams& oscillator(const FmodObject& o) { return std::get<FevOscillatorParams>(waveform(o).params); }
+FevReverbDefinition& reverb(const FmodObject& o) { return *o.reverb; }
 FevEventParameter& parameter(const FmodObject& o) { return o.event->parameters.at(size_t(o.part)); }
 FevLayer& layer(const FmodObject& o) { return o.event->layers.at(size_t(o.part)); }
 FevMdSett& music(const FmodObject& o) { return o.music->settings; }
@@ -212,7 +214,24 @@ QList<Setting> build() {
 
     b.value("waveform", "weight", "Weight", Unit::Text, 0, 10000, waveform, &FevWaveform::weight);
     b.add("waveform", "length (ms)", "Length", Unit::Ms);
-    b.add("waveform", "frequency", "Frequency", Unit::Hertz);
+    b.choice("waveform", "shape", "Shape", {{"sine", 0}, {"square", 1}, {"saw up", 2}, {"saw down", 3}, {"triangle", 4}, {"noise", 5}}, oscillator, &FevOscillatorParams::type);
+    b.value("waveform", "frequency", "Frequency", Unit::Hertz, 1, 22000, oscillator, &FevOscillatorParams::frequency);
+
+    // The ranges are those FMOD gives for its reverb. Designer has no settings for the rest.
+    using R = FevReverbDefinition;
+    b.value("reverb", "room", "Room", Unit::Millibels, -10000, 0, reverb, &R::room);
+    b.value("reverb", "room HF", "Room HF", Unit::Millibels, -10000, 0, reverb, &R::room_hf);
+    b.value("reverb", "decay time", "Decay time", Unit::Seconds, 0.1, 20, reverb, &R::decay_time);
+    b.value("reverb", "decay HF ratio", "Decay HF ratio", Unit::Text, 0.1, 2, reverb, &R::decay_hf_ratio);
+    b.value("reverb", "reflections", "Reflections", Unit::Millibels, -10000, 1000, reverb, &R::reflections);
+    b.value("reverb", "reflections delay", "Reflections delay", Unit::Seconds, 0, 0.3, reverb, &R::reflections_delay);
+    b.value("reverb", "reverb", "Reverb", Unit::Millibels, -10000, 2000, reverb, &R::reverb);
+    b.value("reverb", "reverb delay", "Reverb delay", Unit::Seconds, 0, 0.1, reverb, &R::reverb_delay);
+    b.value("reverb", "diffusion", "Diffusion", Unit::Percent, 0, 100, reverb, &R::diffusion);
+    b.value("reverb", "density", "Density", Unit::Percent, 0, 100, reverb, &R::density);
+    b.value("reverb", "HF reference", "HF reference", Unit::Hertz, 20, 20000, reverb, &R::hf_reference);
+    b.value("reverb", "room LF", "Room LF", Unit::Millibels, -10000, 0, reverb, &R::room_lf).whole = true;
+    b.value("reverb", "LF reference", "LF reference", Unit::Hertz, 20, 1000, reverb, &R::lf_reference);
 
     using H = FevMdThmd;
     using G = FevMdSgmd;
@@ -274,6 +293,8 @@ QString Setting::suffix() const {
     case Unit::Seconds: return " s";
     case Unit::Degrees: return "°";
     case Unit::Hertz: return " Hz";
+    case Unit::Millibels: return " mB";
+    case Unit::Percent: return " %";
     default: return {};
     }
 }

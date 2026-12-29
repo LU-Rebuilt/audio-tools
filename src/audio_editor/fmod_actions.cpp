@@ -21,6 +21,8 @@ const char* kGuidNote = "The game knows events by their GUID, which stays the sa
 const char* kNewEvent = "It is heard once something in the game names its GUID: right-click it, then Copy GUID.";
 const char* kCategoryNote = "The game finds categories by their exact name, upper and lower case included. Under another name its own volume and effects do nothing for one.";
 
+const char* kReverbNote = "It is only heard when the game asks FMOD for a reverb definition by this name.";
+
 QString lastPart(const QString& path) { return path.mid(path.lastIndexOf('/') + 1); }
 
 QString nameOf(const std::string& s) { return QString::fromStdString(s); }
@@ -115,14 +117,12 @@ void FmodView::editCurve(const FmodPlace& p, int effect) {
     const auto& all = e.layers.at(size_t(p.part)).effect_envelopes;
     const auto& v = all.at(size_t(effect));
     CurveQuestion q;
-    const std::string name = fev_effect_name(v, all);
-    q.title = nameOf(name);
-    q.value = "Value";
-    for (const auto& t : fev_effect_types())
-        if (name == t.name && t.curves.size() > 1 && size_t(v.dsp_effect_index) < t.curves.size()) {
-            q.value = t.curves[size_t(v.dsp_effect_index)].first;
-            q.title += ": " + q.value;
-        }
+    q.curve = fev_effect_curve(v, all);
+    q.scale = uint32_t(v.enabled);
+    q.title = nameOf(fev_effect_name(v, all));
+    q.value = q.curve->name;
+    if (q.title != q.value) q.title += ": " + q.value;
+    if (*q.curve->unit) q.value += QString(" (%1)").arg(q.curve->unit);
     if (v.control_parameter_index >= 0 && size_t(v.control_parameter_index) < e.parameters.size()) {
         const auto& parameter = e.parameters[size_t(v.control_parameter_index)];
         q.parameter = QString("The position follows the parameter %1: 0 is %2, 1 is %3.").arg(nameOf(parameter.name)).arg(double(parameter.minimum_value)).arg(double(parameter.maximum_value));
@@ -227,9 +227,15 @@ QList<FmodView::Action> FmodView::partActions(const FmodPlace& p, const QString&
         add("Add effect…", [=, this] {
             const auto& now = doc_.event(event);
             QStringList names;
-            for (const auto& t : fev_effect_types()) names << t.name;
-            const int type = askChoice("Add effect", "Effect", names, 0);
-            if (type < 0) return;
+            QList<int> types;
+            for (int t = 0; t < int(fev_effect_types().size()); ++t)
+                if (fev_effect_types()[size_t(t)].in_designer && wrongEffect(now, t).isEmpty()) {
+                    names << fev_effect_types()[size_t(t)].name;
+                    types << t;
+                }
+            const int chosen = askChoice("Add effect", "Effect", names, 0);
+            if (chosen < 0) return;
+            const int type = types[chosen];
             const int parameter = now.parameters.size() == 1 ? 0 : askChoice("Add effect", "Parameter that its curve follows", parameters(now), fev_primary(now));
             if (parameter >= 0) createEffect(doc_, event, part, type, parameter);
         }, !e.parameters.empty());
@@ -257,6 +263,10 @@ QList<FmodView::Action> FmodView::partActions(const FmodPlace& p, const QString&
         add("Delete sound", [=, this] { deleteSound(doc_, event, part, sound); });
     } else if (kind == "effect") {
         add("Edit curve…", [=, this] { editCurve(p, effect); }, fixedCurve(doc_, event, part, effect).isEmpty());
+        const auto& envelopes = e.layers.at(size_t(part)).effect_envelopes;
+        const auto& v = envelopes.at(size_t(effect));
+        if (const auto* curve = fev_effect_curve(v, envelopes); curve && curve->octaves)
+            add(v.enabled == 1 ? "Even steps" : "Steps of octaves", [=, this, octaves = v.enabled != 1] { setCurveScale(doc_, event, part, effect, octaves); });
         add("Parameter…", [=, this] {
             const auto& now = doc_.event(event);
             const int to = askChoice("Parameter", "Parameter that the effect follows", parameters(now),
@@ -401,6 +411,16 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
                     createWaveform(doc_, i, samples[k].first, samples[k].second);
             });
             add("Add silence", [=, this] { createSilence(doc_, i); });
+            add("Add oscillator…", [=, this] {
+                const int shape = askChoice("Add oscillator", "Shape of the tone that FMOD makes. Its frequency can be changed afterwards.",
+                                            {"sine", "square", "saw up", "saw down", "triangle", "noise"}, 0);
+                if (shape >= 0) createOscillator(doc_, i, FevOscillatorType(shape), 440);
+            });
+            add("Add programmer sound", [=, this] {
+                if (askWarning("Add programmer sound", "The game has to hand FMOD the sound when the event plays; the project only says that it does, "
+                                                       "so nothing is heard here.", {}, "Add"))
+                    createProgrammerSound(doc_, i);
+            });
             add("New event playing it…", [=, this] {
                 const auto groups = groupPaths();
                 if (groups.isEmpty()) throw std::runtime_error("The project has no event group yet. Create one first.");
@@ -424,6 +444,28 @@ QList<FmodView::Action> FmodView::projectActions(const QTreeWidgetItem* item) {
             const auto users = definitionUsers(doc_, all);
             if (users.isEmpty() || askWarning("Delete sound definition", "It is in use. These events lose their sounds that play it:", users, "Delete")) deleteDefinitions(doc_, all);
         });
+    } else if (p.kind == FmodPlace::Reverb) {
+        QStringList presets;
+        for (const auto& r : fev_reverb_presets()) presets << nameOf(r.name);
+        if (i < 0) {
+            add("New reverb definition…", [=, this] {
+                const int preset = askChoice("New reverb definition", "Preset with its first settings", presets, 1);
+                if (preset < 0) return;
+                if (const auto name = askName("New reverb definition", "Name", presets[preset], kReverbNote)) createReverb(doc_, *name, preset);
+            });
+            return list;
+        }
+        add("Preset…", [=, this] {
+            const int preset = askChoice("Preset", "Replaces all settings of " + nameOf(doc_.fev().reverb_definitions[size_t(i)].name), presets, 1);
+            if (preset >= 0) setReverbPreset(doc_, i, preset);
+        });
+        line();
+        add("Rename…", [=, this] {
+            if (const auto name = askName("Rename reverb definition", "Name", nameOf(doc_.fev().reverb_definitions[size_t(i)].name), kReverbNote)) renameReverb(doc_, i, *name);
+        });
+        add("Duplicate", [=, this] { duplicateReverb(doc_, i); });
+        upDown();
+        add("Delete", [=, this] { deleteReverb(doc_, i); });
     } else if (p.kind == FmodPlace::Category) {
         add("New category…", [=, this] { if (const auto name = askName("New category", "Name", {}, {})) createCategory(doc_, i, *name); });
         const bool fixed = isFixedCategory(doc_, i);

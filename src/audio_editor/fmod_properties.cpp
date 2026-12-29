@@ -25,7 +25,11 @@ const QSet<QString>& storedNumbers() {
     static const QSet<QString> names = {
         "mode flags", "event flags", "flags", "flags 2", "simple event word", "category count", "effect index", "fade in flag",
         "fade out flag", "volume randomization method", "pitch randomization method", "envelopes", "checksum (its list of samples)",
-        "max instances", "parent effect", "enabled", "own transition"};
+        "max instances", "parent effect", "enabled", "own transition",
+        // Of a reverb definition: Designer has no settings for them.
+        "room rolloff", "instance", "environment", "environment size", "environment diffusion", "room LF (2)", "decay LF ratio", "echo time",
+        "echo depth", "modulation time", "modulation depth", "air absorption HF", "LF reference (2)", "reflections pan 0", "reflections pan 1",
+        "reflections pan 2", "reverb pan 0", "reverb pan 1", "reverb pan 2"};
     return names;
 }
 
@@ -67,7 +71,6 @@ Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
                 p.children.append(entry(kind, "key off on silence", yesNo(m & 0x40)));
             } else if (kind == "effect" && name == "flags") {
                 const uint32_t m = value.toUInt();
-                if (const QString target = effectTarget(m); !target.isEmpty()) p.name = "Effect: " + target;
                 p.children.append({"Mute", (m & 1) ? "yes" : "no", {}});
             }
             raw.children.append({name, value, {}});
@@ -105,6 +108,8 @@ Property describe(const FmodNode& node, int part, int sound, int effect = -1) {
         const Setting* setting = findSetting(kind, name);
         p.children.append({setting ? setting->name : name.left(1).toUpper() + name.mid(1), shownValue(kind, name, value), {}, setting, part, sound});
     }
+    if (kind == "waveform" && node.name == "programmer sound")
+        p.children.append({"Sound", "whatever the game hands to FMOD when the event plays: the file does not say what", {}});
     // What belongs to an event or a sound definition; the rest are objects of their own.
     static const QSet<QString> parts = {"parameter", "layer", "sound", "effect", "waveform", "file"};
     QHash<QString, int> count;

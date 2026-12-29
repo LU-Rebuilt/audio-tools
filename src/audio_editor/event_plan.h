@@ -116,7 +116,4 @@ std::shared_ptr<const EventPlan> planDefinition(FmodDocument& document, uint16_t
 // One file of a music segment, picked by its play mode.
 std::shared_ptr<const EventPlan> planSegment(FmodDocument& document, const lu::assets::FdpMusicSegment& segment, Sounds sounds = Sounds::Decode);
 
-// The setting that an effect's curve drives, by its flags; empty for a plugin effect.
-QString effectTarget(uint32_t flags);
-
 } // namespace audio_editor

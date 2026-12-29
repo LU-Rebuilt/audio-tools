@@ -343,7 +343,7 @@ void CurveEditor::move(int point, double position, double value) {
     emit edited();
 }
 
-QRectF CurveEditor::area() const { return QRectF(rect()).adjusted(34, 10, -12, -20); }
+QRectF CurveEditor::area() const { return QRectF(rect()).adjusted(14 + std::max({20, fontMetrics().horizontalAdvance(lowest_), fontMetrics().horizontalAdvance(highest_)}), 10, -12, -20); }
 QPointF CurveEditor::at(const FevEffectEnvelopePoint& p) const {
     const QRectF a = area();
     return {a.left() + p.position * a.width(), a.bottom() - p.value * a.height()};
@@ -374,8 +374,8 @@ void CurveEditor::paintEvent(QPaintEvent*) {
         p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y));
     }
     p.setPen(palette().color(QPalette::Text));
-    p.drawText(QRectF(0, a.top() - 8, a.left() - 5, 16), Qt::AlignRight | Qt::AlignVCenter, "1");
-    p.drawText(QRectF(0, a.bottom() - 8, a.left() - 5, 16), Qt::AlignRight | Qt::AlignVCenter, "0");
+    p.drawText(QRectF(0, a.top() - 8, a.left() - 5, 16), Qt::AlignRight | Qt::AlignVCenter, highest_);
+    p.drawText(QRectF(0, a.bottom() - 8, a.left() - 5, 16), Qt::AlignRight | Qt::AlignVCenter, lowest_);
     p.drawText(QRectF(a.left() - 10, a.bottom() + 2, 20, 16), Qt::AlignCenter, "0");
     p.drawText(QRectF(a.right() - 10, a.bottom() + 2, 20, 16), Qt::AlignCenter, "1");
     if (points_.empty()) return;
@@ -424,6 +424,8 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
     Window w(parent, q.title, "OK");
     auto* curve = new CurveEditor;
     curve->setPoints(q.points);
+    curve->setEnds(QString::number(q.lowest()), QString::number(q.highest()));
+    const double range = q.highest() - q.lowest();
     auto* table = new QTableWidget(0, 3);
     table->setObjectName("Points");
     table->setHorizontalHeaderLabels({"Position", q.value, "Shape from the one before"});
@@ -437,16 +439,16 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
             for (int row = 0; row < int(points.size()); ++row) {
                 for (int c = 0; c < 2; ++c) {
                     auto* box = new QDoubleSpinBox;
-                    box->setRange(0, 1);
-                    box->setDecimals(4);
-                    box->setSingleStep(0.01);
+                    box->setRange(c ? q.lowest() : 0, c ? q.highest() : 1);
+                    box->setDecimals(c && range >= 100 ? 2 : 4);
+                    box->setSingleStep(c && range > 1 ? range / 100 : 0.01);
                     box->setKeyboardTracking(false);
                     // The first point only moves up and down.
                     if (!row && !c) box->setEnabled(false);
-                    QObject::connect(box, &QDoubleSpinBox::valueChanged, table, [=] {
+                    QObject::connect(box, &QDoubleSpinBox::valueChanged, table, [=, &q] {
                         const auto& p = curve->points().at(size_t(row));
                         const double v = box->value();
-                        curve->move(row, c ? double(p.position) : v, c ? v : double(p.value));
+                        curve->move(row, c ? double(p.position) : v, c ? q.stored(v) : double(p.value));
                     });
                     table->setCellWidget(row, c, box);
                 }
@@ -465,7 +467,7 @@ std::optional<std::vector<FevEffectEnvelopePoint>> askCurve(QWidget* parent, con
             for (int c = 0; c < 2; ++c) {
                 auto* box = static_cast<QDoubleSpinBox*>(table->cellWidget(row, c));
                 const QSignalBlocker still(box);
-                box->setValue(double(c ? points[size_t(row)].value : points[size_t(row)].position));
+                box->setValue(c ? q.shown(double(points[size_t(row)].value)) : double(points[size_t(row)].position));
             }
             auto* shape = static_cast<QComboBox*>(table->cellWidget(row, 2));
             for (int i = 0; i < shapes().size(); ++i)

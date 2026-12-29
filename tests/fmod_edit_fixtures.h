@@ -64,8 +64,7 @@ protected:
         // As Designer notes them.
         for (auto& d : f.sound_definitions)
             for (auto& w : d.waveforms) {
-                auto& t = std::get<FevWavetableParams>(w.params);
-                t.length_ms = lengths.at(t.bank_sample_index);
+                if (auto* t = std::get_if<FevWavetableParams>(&w.params)) t->length_ms = lengths.at(t->bank_sample_index);
             }
         put(dir.filePath("test_bank.fsb"), bankBytes);
         put(dir.filePath("Test.fev"), fev(f));

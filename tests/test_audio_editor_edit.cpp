@@ -69,6 +69,7 @@ QList<FmodPlace> allPlaces(const FmodDocument& doc) {
         all << FmodPlace{FmodPlace::Definition, int(d)};
         for (size_t w = 0; w < doc.fev().sound_definitions[d].waveforms.size(); ++w) all << FmodPlace{FmodPlace::Definition, int(d), int(w)};
     }
+    for (size_t r = 0; r < doc.fev().reverb_definitions.size(); ++r) all << FmodPlace{FmodPlace::Reverb, int(r)};
     const auto& m = doc.music();
     if (m.present) all << FmodPlace{FmodPlace::Music, 0};
     for (const auto& t : m.themes) all << FmodPlace{FmodPlace::Theme, int(t.thmd.theme_id)};
@@ -122,6 +123,8 @@ bool saysTheSame(const std::string& changed, const Setting& s) {
     if (s.kind == "segment" && s.field.startsWith("beat")) return c == "time signature";
     // The length is counted in beats.
     if (s.field == "tempo (BPM)") return c == "length (seconds)";
+    // Stored twice.
+    if (s.kind == "reverb" && (s.field == "room LF" || s.field == "LF reference")) return c == s.field + " (2)";
     if (s.field == "autopitch follows") return c == "loop mode" || c == "autopitch parameter";
     return false;
 }
@@ -136,6 +139,8 @@ TEST_F(Edit, EverySettingChangesAloneAndComesBack) {
     auto& e = f.event_groups[0].subgroups[0].events[1];
     e.threed_cone_inside_angle = 90;
     e.layers[0].sound_instances[0].length = 0.5f;
+    f.sound_definitions[1].waveforms.push_back(fev_new_oscillator(FevOscillatorType::SINE, 440));
+    f.reverb_definitions.push_back(fev_new_reverb("Cave", fev_reverb_presets()[9]));
     addScore(f);
     load(f);
     std::set<std::string> seen;

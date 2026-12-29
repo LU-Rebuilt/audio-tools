@@ -4,6 +4,8 @@
 #include "fmod_objects.h"
 #include "sound_encoder.h"
 
+#include "fmod/fev/fev_edit.h"
+
 #include <QWidget>
 
 class QTableWidget;
@@ -24,6 +26,13 @@ std::optional<std::vector<lu::assets::FevUserProperty>> askUserProperties(QWidge
 struct CurveQuestion {
     QString title, value, parameter;  // names; `parameter` says what the curve follows
     std::vector<lu::assets::FevEffectEnvelopePoint> points;
+    // For the values in the effect's own unit; without it they go from 0 to 1. `scale`: the envelope's.
+    const lu::assets::FevEffectCurve* curve = nullptr;
+    uint32_t scale = 0;
+    double shown(double value) const { return curve ? curve->shown(value, scale) : value; }
+    double stored(double shown) const { return curve ? curve->stored(shown, scale) : shown; }
+    double lowest() const { return curve ? double(curve->minimum) : 0; }
+    double highest() const { return curve ? double(curve->maximum) : 1; }
 };
 std::optional<std::vector<lu::assets::FevEffectEnvelopePoint>> askCurve(QWidget* parent, const CurveQuestion& curve);
 
@@ -55,6 +64,7 @@ public:
     explicit CurveEditor(QWidget* parent = nullptr);
     const Points& points() const { return points_; }
     void setPoints(const Points& points);
+    void setEnds(const QString& lowest, const QString& highest) { lowest_ = lowest; highest_ = highest; }
     int selected() const { return selected_; }
     void select(int point);
     void add(double position, double value);
@@ -80,6 +90,7 @@ private:
     int pointAt(const QPointF& mouse) const;
 
     Points points_;
+    QString lowest_ = "0", highest_ = "1";
     int selected_ = 0;
     bool dragging_ = false;
 };

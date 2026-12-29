@@ -47,6 +47,7 @@ struct FmodDocument::Pieces {
     std::map<int, FevEvent> events;
     std::map<int, CategoryValues> categories;
     std::map<int, FevSoundDefinition> definitions;
+    std::map<int, FevReverbDefinition> reverbs;
     std::optional<std::vector<FevSoundDefinitionConfig>> configs;
     std::optional<FevMusicData> music;
     std::vector<std::tuple<std::string, uint32_t, BankSample>> samples;
@@ -141,6 +142,7 @@ void FmodDocument::put(const Pieces& p) {
     }
     if (p.configs) fev_.sound_definition_configs = *p.configs;
     for (const auto& [i, d] : p.definitions) fev_.sound_definitions.at(size_t(i)) = d;
+    for (const auto& [i, r] : p.reverbs) fev_.reverb_definitions.at(size_t(i)) = r;
     if (p.music) {
         fev_.music_data = *p.music;
         readMusic();
@@ -227,6 +229,7 @@ FmodObject FmodDocument::object(const FmodPlace& p) const {
     case FmodPlace::MusicParameter: case FmodPlace::Timeline: return object(p, const_cast<FdpMusic&>(music_));
     case FmodPlace::Event: o.event = events_.at(i); break;
     case FmodPlace::Category: o.category = categories_.at(i); break;
+    case FmodPlace::Reverb: if (p.index >= 0) o.reverb = &const_cast<FevFile&>(fev_).reverb_definitions.at(i); break;
     case FmodPlace::Definition: {
         auto& fev = const_cast<FevFile&>(fev_);
         o.definition = &fev.sound_definitions.at(i);
@@ -264,7 +267,10 @@ bool fits(const Setting& s, const FmodPlace& p, const FmodObject& o) {
     if (s.kind == "sound") return o.event && below(p.part, o.event->layers.size()) && below(p.sound, o.event->layers[size_t(p.part)].sound_instances.size());
     if (s.kind == "category") return o.category;
     if (s.kind == "sound definition") return o.config;
-    if (s.kind == "waveform") return o.definition && below(p.part, o.definition->waveforms.size());
+    if (s.kind == "waveform")
+        return o.definition && below(p.part, o.definition->waveforms.size()) &&
+               (s.field == "weight" || std::holds_alternative<FevOscillatorParams>(o.definition->waveforms[size_t(p.part)].params));
+    if (s.kind == "reverb") return o.reverb;
     if (s.kind == "interactive") return o.music && o.music->has_settings;
     if (s.kind == "theme") return o.theme;
     if (s.kind == "segment") return o.segment;
@@ -325,6 +331,13 @@ QString FmodDocument::set(const QList<FmodPlace>& places, const Setting& s, doub
             if (!change(old, copy)) continue;
             before.categories.emplace(p.index, values(*old.category));
             after.categories.emplace(p.index, values(c));
+        } else if (old.reverb) {
+            FevReverbDefinition r = *old.reverb;
+            copy.reverb = &r;
+            if (!change(old, copy)) continue;
+            fev_tidy_reverb(r);
+            before.reverbs.emplace(p.index, *old.reverb);
+            after.reverbs.emplace(p.index, std::move(r));
         } else if (s.kind == "waveform") {
             FevSoundDefinition d = *old.definition;
             copy.definition = &d;
@@ -366,7 +379,7 @@ QString FmodDocument::set(const QList<FmodPlace>& places, const Setting& s, doub
         }
     }
     if (!wrong.isEmpty()) return wrong;
-    if (after.events.empty() && after.categories.empty() && after.definitions.empty() && !after.configs) return {};
+    if (after.events.empty() && after.categories.empty() && after.definitions.empty() && after.reverbs.empty() && !after.configs) return {};
     undoStack().push(new FmodEdit(this, s.name, std::move(before), std::move(after)));
     return {};
 }

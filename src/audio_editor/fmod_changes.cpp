@@ -125,9 +125,8 @@ void alignParts(FmodNode& before, const FmodNode& after, const std::string& kind
     // Of a pair of curves, the second belongs to the first.
     const auto second = [](const FmodNode& n) { const auto* p = fieldOf(n, "parent effect"); return p && p->value != "-1"; };
     const auto nameOf = [&](const FmodNode& n) {
-        const auto* flags = kind == "effect" ? fieldOf(n, "flags") : nullptr;
-        const QString target = flags ? effectTarget(text(flags->value).toUInt()) : QString();
-        return target.isEmpty() ? text(n.name) : target;
+        // An effect with several curves comes and goes as one.
+        return kind == "effect" ? text(n.name).section(": ", 0, 0) : text(n.name);
     };
     if (numbered) {
         // Unchanged, in the same order; unchanged elsewhere; changed in place; then the rest in turn.
@@ -363,6 +362,36 @@ ProjectChanges projectChanges(const FevFile& was, const FevFile& is) {
             d.config_index += configs;
             then.sound_definitions.push_back(std::move(d));
         }
+
+    // ── reverb definitions ──
+    std::vector<Item<FevReverbDefinition>> ra, rb;
+    for (auto& r : before.reverb_definitions) ra.push_back({&r, text(r.name)});
+    for (auto& r : after.reverb_definitions) rb.push_back({&r, text(r.name)});
+    Match nr(rb.size(), -1);
+    std::vector<bool> ur(ra.size());
+    matchBy(nr, ur, ra, rb, [](const auto& r) { return r.path; });
+    FevFile blank;
+    matchBy(nr, ur, ra, rb, [&](const auto& r) {
+        blank.reverb_definitions = {*r.object};
+        for (const auto& n : fmod_tree(blank).children)
+            if (n.kind == "reverb") return contents(n);
+        return QString();
+    });
+    std::vector<int> orderReverbs;
+    for (size_t i = 0; i < rb.size(); ++i) {
+        if (nr[i] < 0) {
+            list.append({ObjectChange::Created, "reverb definition", rb[i].path, {}, {}});
+            continue;
+        }
+        const auto& old = ra[size_t(nr[i])];
+        orderReverbs.push_back(nr[i]);
+        then.reverb_definitions[i] = *old.object;
+        then.reverb_definitions[i].name = rb[i].object->name;
+        if (old.path != rb[i].path) list.append({ObjectChange::Renamed, "reverb definition", rb[i].path, old.path, rb[i].path});
+    }
+    for (size_t i = 0; i < ra.size(); ++i)
+        if (!ur[i]) list.append({ObjectChange::Deleted, "reverb definition", ra[i].path, {}, {}});
+    if (reordered(orderReverbs)) list.append({ObjectChange::Moved, "reverb definition", "(all)", {}, "another order"});
 
     // ── events ──
     Match ne(b.events.size(), -1);

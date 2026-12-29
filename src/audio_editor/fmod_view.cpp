@@ -421,11 +421,13 @@ void FmodView::fill() {
     auto* definitions = entry(top, "Sound definitions");
     auto* categories = entry(top, "Categories");
     auto* banks = entry(top, "Banks");
+    auto* reverbs = entry(top, "Reverb definitions");
+    reverbs->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Reverb, -1}));
     events->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Group, -1}));
     definitions->setData(0, kFolder, "/");
     banks->setData(0, kBank, "");
-    QTreeWidgetItem* reverbs = nullptr;
     size_t group = 0, definition = 0;
+    int reverb = 0;
     bool music = false;
     QHash<QString, QTreeWidgetItem*> folders;
     for (const auto& n : root_.children) {
@@ -473,8 +475,7 @@ void FmodView::fill() {
                 item->setToolTip(0, QString::fromUtf8(e.what()));
             }
         } else if (n.kind == "reverb") {
-            if (!reverbs) reverbs = entry(top, "Reverb definitions");
-            entry(reverbs, QString::fromStdString(n.name), &n);
+            entry(reverbs, QString::fromStdString(n.name), &n)->setData(0, kPlace, QVariant::fromValue(FmodPlace{FmodPlace::Reverb, reverb++}));
         } else if (n.kind == "interactive") {
             addMusic(n);
             music = true;
@@ -484,6 +485,7 @@ void FmodView::fill() {
     events->setText(0, QString("Events (%1)").arg(events_.size()));
     definitions->setText(0, QString("Sound definitions (%1)").arg(fev.sound_definitions.size()));
     banks->setText(0, QString("Banks (%1)").arg(fev.banks.size()));
+    reverbs->setText(0, QString("Reverb definitions (%1)").arg(fev.reverb_definitions.size()));
     events->setExpanded(true);
     for (int i = 0; i < events->childCount(); ++i) events->child(i)->setExpanded(true);
 }
@@ -563,7 +565,8 @@ void FmodView::show(QTreeWidgetItem* item) {
     }
     sampleButtons_->setVisible(plays == Plays::Sample && count <= 1);
     hint_->setText(count > 1 ? "A change is made to all selected entries." : "Double-click a value to change it. A right-click shows what else can be done.");
-    hint_->setVisible(node != nullptr);
+    if (here.kind == FmodPlace::Reverb) hint_->setText("A reverb definition is only heard when the game asks FMOD for it by its name. The project does not say where that is. " + (node ? hint_->text() : QString()));
+    hint_->setVisible(node != nullptr || here.kind == FmodPlace::Reverb);
     if (plays == Plays::Sample && count <= 1) {
         bool there = false;
         const auto& s = samples_.at(size_t(item->data(0, kIndex).toInt()));
